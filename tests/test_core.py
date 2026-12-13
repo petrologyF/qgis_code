@@ -1,4 +1,5 @@
 """Pure-Python unit tests for QGIS_code core protocol, providers, and store."""
+import os
 import json
 import sys
 import tempfile
@@ -204,6 +205,7 @@ class TestSafetyAndPreflight(unittest.TestCase):
         }) + "\n").encode("utf-8"))
         self.assertEqual(cp["message"], "Hi there")
 
+    @unittest.skipUnless(os.name == "nt", "Windows paths cannot be built on other systems")
     def test_resolve_command_windows_cmd_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
