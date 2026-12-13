@@ -1,0 +1,17 @@
+[general]
+name=QGIS_code
+qgisMinimumVersion=3.44
+qgisMaximumVersion=4.99
+description=AI coding agent for QGIS supporting Antigravity, Claude Code, and Codex CLI.
+about=Operate your live QGIS project with natural language using Antigravity (agy), Claude Code, or Codex CLI.
+version=0.2.0
+author=petrologyF
+email=climbing.geology@gmail.com
+homepage=https://github.com/petrologyF/qgis_code
+repository=https://github.com/petrologyF/qgis_code
+tags=python,ai,agent,antigravity,claude,codex,processing
+category=Plugins
+hasProcessingProvider=yes
+icon=icons/icon.svg
+tracker=https://github.com/petrologyF/qgis_code/issues
+changelog=0.2.0 First public release

@@ -1,0 +1,23 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build plugin ZIP
+        run: |
+          mkdir -p dist/qgis_code
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'tests' --exclude 'dist'             --exclude '__pycache__' --exclude '.gitignore'             ./ dist/qgis_code/
+          cd dist && zip -r qgis_code.zip qgis_code
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/qgis_code.zip --generate-notes
