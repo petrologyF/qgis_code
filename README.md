@@ -9,43 +9,105 @@ Lets a terminal tool such as **Claude Code** run PyQGIS inside your open QGIS wi
 
 ## Install
 
-1. Download `qgis_code.zip` from [Releases](https://github.com/petrologyF/qgis_code/releases).
-2. QGIS: **Plugins → Manage and Install Plugins → Install from ZIP**.
-3. **Plugins → QGIS_code → Allow external control**.
+You need QGIS 3.44 or later and Python 3.9 or later (for the client). Three parts: the plugin (required), the command-line client, and the agent skill.
 
-Optional command-line client and agent skill (standard library only):
+### 1. Plugin
+
+1. Download `qgis_code.zip` from [Releases](https://github.com/petrologyF/qgis_code/releases).
+2. In QGIS: **Plugins → Manage and Install Plugins → Install from ZIP**, pick the file, **Install Plugin**.
+3. Enable **QGIS_code** in the **Installed** tab.
+4. Turn on **Plugins → QGIS_code → Allow external control** (a warning appears; the status bar then shows `QGIS_code: ON (pid N)`).
+
+To update, install the new zip over the old one and **restart QGIS**.
+
+### 2. Command-line client
+
+The client is a single standard-library file. Use either way:
+
+- **Without installing:** run `client/qgis_remote.py` from the plugin folder.
+  - Windows: `%APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\qgis_code\client\qgis_remote.py`
+  - Linux: `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_code/client/qgis_remote.py`
+  - macOS: `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/qgis_code/client/qgis_remote.py`
+- **As a command:** `pipx install git+https://github.com/petrologyF/qgis_code`, then use `qgis-remote` in place of `python client/qgis_remote.py`.
+
+Check the connection with QGIS running:
 
 ```bash
-pipx install git+https://github.com/petrologyF/qgis_code
-qgis-remote --install-skill
+qgis-remote --list        # one line per running QGIS window (pid, project, pipe)
+echo "print(1)" | qgis-remote -
 ```
 
-After updating the plugin files, restart QGIS; the client warns if the running code is older than the files.
+### 3. Agent skill (Claude Code and similar)
+
+The skill `qgis-live` tells an AI agent how to use the client safely: the commands, exit codes, helper names, and rules such as asking before saving or deleting.
+
+```bash
+qgis-remote --install-skill                       # copies it to ~/.claude/skills/qgis-live
+qgis-remote --install-skill /path/to/skills       # another agent's skills folder
+qgis-remote --install-skill --force               # overwrite an installed copy (after updating)
+```
+
+Without `pipx`, run the same options with `python client/qgis_remote.py`. Restart the agent afterwards. Then ask in plain words, for example "list the layers in my open QGIS and make a preview image"; the agent finds the skill by itself. The skill source is in `skills/qgis-live/`.
 
 ## Use
 
+1. Open your project in QGIS and turn on **Allow external control**.
+2. Send code with the client:
+
 ```bash
-python client/qgis_remote.py script.py            # run a file
-echo "summary()" | python client/qgis_remote.py -  # run code from stdin
-python client/qgis_remote.py --preview             # save a map image, print path and size
-python client/qgis_remote.py --list                # list running QGIS windows
+qgis-remote script.py              # run a file
+echo "summary()" | qgis-remote -   # run code from standard input
+qgis-remote --preview              # save a map image, print its path and size
+qgis-remote --list                 # list running QGIS windows
 ```
 
-Main options: `--preview-layer NAME`, `--preview-extent X0,Y0,X1,Y1`, `--preview-layout NAME`, `--preview-out PATH`, `--wait TASK_ID`, `--json`, `--auto-restore`, `--pid`, `--project`, `--timeout`. See `qgis-remote --help`.
+On Windows PowerShell, pipe a here-string: `@'` newline code newline `'@ | qgis-remote -` (the closing `'@` at the start of its line). For long code, write a file and pass it as `script.py`.
+
+Each run starts with a fresh namespace; only what you `print` comes back. Typical session:
+
+```python
+summary(compact=True)                       # layers, layouts, warnings
+layer("rivers").featureCount()              # find a layer by name or id
+style_categorized(layer("geology"), "unit") # style by a field
+save_project_safe()                         # save (never iface.actionSaveProject)
+```
+
+Previews and long jobs:
+
+| Goal | Command |
+|---|---|
+| Image of the map canvas | `qgis-remote --preview --preview-width 800 --preview-out map.png` |
+| Zoom to a layer or extent | `--preview-layer NAME`, `--preview-extent X0,Y0,X1,Y1` |
+| Image of a print layout | `--preview-layout NAME` |
+| Long Processing job | in code: `run_async("native:buffer", {...})`, then `qgis-remote --wait TASK_ID` |
+| Undo a failed run | `--auto-restore`, or **Plugins → QGIS_code → Restore last snapshot** |
+| Raw reply as JSON | `--json` |
+
+More options: `--timeout S`, `--pid`, `--project TEXT`. See `qgis-remote --help`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Success |
 | 1 | The code raised an error |
-| 2 | QGIS unreachable (running? menu item on?) |
+| 2 | QGIS unreachable: is it running, and is **Allow external control** on? |
 | 3 | Timed out |
-| 4 | Several QGIS windows; choose with `--project`, `--pid` or `QGIS_REMOTE_PID` |
+| 4 | Several QGIS windows: pick one with `--project`, `--pid` or `QGIS_REMOTE_PID` |
 
 Each QGIS window listens on its own pipe, `qgis_code_remote_<pid>`.
 
 Names available in the code you run: `iface`, `project`, `canvas`, `active_layer`, `processing`, `layer()`, `summary()`, `layout_info()`, `preview_canvas()`, `preview_layout()`, `run_async()` / `task_status()`, `save_project_safe()`, `repoint_layer()`, `reload_layers()`, `style_categorized()`, `style_graduated()`, `export_layout()`. The helpers also work without a QGIS window: see `core/standalone.py`.
 
 Processing algorithms: `qgis_code:project_state`, `validate_layer`, `prepare_metric_layer`, `download_file`.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Exit code 2 | Start QGIS, turn on **Allow external control**, check `--list` |
+| Exit code 4 | Several windows are open: add `--project NAME` or `--pid N` |
+| "running older code" warning | Restart QGIS after updating the plugin |
+| Code is refused | **Safe mode** is on (menu); ask the user to turn it off |
+| A run stops after 120 s | Use `run_async`, or change **Execution timeout…** |
 
 ## Safety
 
