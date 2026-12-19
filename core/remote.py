@@ -7,6 +7,7 @@ line ``{"ok": bool, "output": str, "snapshot": str}``.
 The server runs any code it receives, so it is off until the user enables it.
 """
 import json
+import math
 
 from qgis.core import Qgis, QgsMessageLog
 from qgis.PyQt.QtNetwork import QLocalServer, QLocalSocket
@@ -22,7 +23,7 @@ from .safety import classify_mutation_risk, classify_security_risk
 
 
 def _parse_request(request):
-    """Extract (code, preview, preview_width) from one request line."""
+    """Extract (code, preview, preview_width, preview_extent, preview_layer) from one request line."""
     payload = json.loads(request.decode("utf-8"))
     code = payload["code"]
     if not isinstance(code, str):
@@ -34,7 +35,27 @@ def _parse_request(request):
     preview_width = int(raw_width)
     if preview_width <= 0:
         raise ValueError("preview_width must be positive")
-    return code, preview, preview_width
+    raw_extent = payload.get("preview_extent", None)
+    preview_extent = None
+    if raw_extent is not None:
+        if not isinstance(raw_extent, list) or len(raw_extent) != 4:
+            raise ValueError("preview_extent must be a 4-element list")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_extent):
+            raise TypeError("preview_extent coordinates must be numbers")
+        preview_extent = [float(v) for v in raw_extent]
+        if not all(math.isfinite(v) for v in preview_extent):
+            raise ValueError("preview_extent coordinates must be finite")
+        if preview_extent[0] >= preview_extent[2] or preview_extent[1] >= preview_extent[3]:
+            raise ValueError("preview_extent requires xmin < xmax and ymin < ymax")
+    raw_layer = payload.get("preview_layer", None)
+    preview_layer = None
+    if raw_layer is not None:
+        if not isinstance(raw_layer, str) or not raw_layer:
+            raise ValueError("preview_layer must be a non-empty string")
+        preview_layer = raw_layer
+    if preview_extent is not None and preview_layer is not None:
+        raise ValueError("preview_extent and preview_layer are mutually exclusive")
+    return code, preview, preview_width, preview_extent, preview_layer
 
 
 class RemoteServer:
@@ -109,12 +130,19 @@ class RemoteServer:
         request = bytes(buf)
         buf.clear()
         try:
-            code, preview, preview_width = _parse_request(request)
+            code, preview, preview_width, preview_extent, preview_layer = _parse_request(request)
         except (ValueError, KeyError, TypeError) as exc:
             self._rejected.add(sock)
             self._reply(sock, False, f"Bad request: {exc}", abort=True)
             return
-        self._run(sock, code, preview=preview, preview_width=preview_width)
+        self._run(
+            sock,
+            code,
+            preview=preview,
+            preview_width=preview_width,
+            preview_extent=preview_extent,
+            preview_layer=preview_layer,
+        )
 
     def _is_safe_mode(self):
         return bool(self.safe_mode()) if callable(self.safe_mode) else bool(self.safe_mode)
@@ -136,7 +164,15 @@ class RemoteServer:
         except Exception:  # noqa: BLE001 - QgsMessageLog may be unavailable outside QGIS
             pass
 
-    def _run(self, sock, code, preview=False, preview_width=_DEFAULT_PREVIEW_WIDTH):
+    def _run(
+        self,
+        sock,
+        code,
+        preview=False,
+        preview_width=_DEFAULT_PREVIEW_WIDTH,
+        preview_extent=None,
+        preview_layer=None,
+    ):
         # Executed code may spin the event loop; do not start a second script inside the first.
         if self._busy:
             self._reply(sock, False, "QGIS is still running the previous script.")
@@ -162,8 +198,13 @@ class RemoteServer:
             else:
                 ok, output = True, ""
             if preview and ok:
+                preview_args = [f"max_width={int(preview_width)}"]
+                if preview_extent is not None:
+                    preview_args.append(f"extent={preview_extent!r}")
+                if preview_layer is not None:
+                    preview_args.append(f"layer={preview_layer!r}")
                 p_ok, p_out = self.runtime.execute(
-                    f"canvas.waitWhileRendering()\nprint(preview_canvas(max_width={int(preview_width)}))\n"
+                    f"canvas.waitWhileRendering()\nprint(preview_canvas({', '.join(preview_args)}))\n"
                 )
                 ok = ok and p_ok
                 output = (output + "\n" + p_out).strip() if output else p_out

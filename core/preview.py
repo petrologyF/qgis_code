@@ -2,7 +2,15 @@
 import os
 import tempfile
 
-from qgis.core import QgsLayoutExporter, QgsProcessingUtils
+from qgis.core import (
+    QgsCoordinateTransform,
+    QgsLayoutExporter,
+    QgsMapRendererSequentialJob,
+    QgsMapSettings,
+    QgsProcessingUtils,
+    QgsProject,
+    QgsRectangle,
+)
 from qgis.PyQt import QtCore, QtGui
 
 from .constants import DEFAULT_LAYOUT_DPI
@@ -33,18 +41,66 @@ def resize_image(path, width=None, height=None):
     image.save(path, "PNG")
 
 
-def preview_canvas(canvas, temp_files, width=None, height=None, max_width=None):
+def _resolve_target_extent(settings, extent=None, layer=None):
+    if extent is not None:
+        xmin, ymin, xmax, ymax = (float(v) for v in extent)
+        return QgsRectangle(xmin, ymin, xmax, ymax)
+    layer_extent = layer.extent()
+    if layer_extent.isNull() or not layer_extent.isFinite():  # a single point has a zero-size extent: padded below
+        raise ValueError(f"Layer '{layer.name()}' has an empty extent.")
+    dest_crs = settings.destinationCrs()
+    src_crs = layer.crs()
+    if src_crs.isValid() and dest_crs.isValid() and src_crs != dest_crs:
+        xform = QgsCoordinateTransform(src_crs, dest_crs, QgsProject.instance())
+        target_rect = xform.transformBoundingBox(layer_extent)
+    else:
+        target_rect = QgsRectangle(layer_extent)
+    if target_rect.width() == 0 and target_rect.height() == 0:
+        pad = 0.001 if dest_crs.isValid() and dest_crs.isGeographic() else 10.0
+        target_rect.grow(pad)
+    else:
+        target_rect.scale(1.05)
+    return target_rect
+
+
+def _render_canvas_with_extent(canvas, path, extent=None, layer=None):
+    settings = QgsMapSettings(canvas.mapSettings())
+    if not settings.outputSize().isValid() or settings.outputSize().isEmpty():
+        size = canvas.size()
+        settings.setOutputSize(size if size.isValid() and not size.isEmpty() else QtCore.QSize(800, 600))
+    settings.setExtent(_resolve_target_extent(settings, extent=extent, layer=layer))
+    job = QgsMapRendererSequentialJob(settings)
+    job.start()
+    job.waitForFinished()
+    img = job.renderedImage()
+    if img.isNull() or not img.save(path, "PNG"):
+        raise RuntimeError("Failed to render canvas preview.")
+
+
+def preview_canvas(canvas, temp_files, width=None, height=None, max_width=None, extent=None, layer=None):
     """Save the map canvas to a temporary PNG and return its path."""
     if canvas is None:
         raise RuntimeError("No map canvas is available.")
+    if extent is not None and layer is not None:
+        raise ValueError("Pass either extent or layer, not both.")
     fd, path = tempfile.mkstemp(prefix="qgis_code_preview_", suffix=".png", dir=QgsProcessingUtils.tempFolder())
     os.close(fd)
+    try:
+        if extent is None and layer is None:
+            canvas.saveAsImage(path)
+        else:
+            _render_canvas_with_extent(canvas, path, extent=extent, layer=layer)
+        if width is not None or height is not None:
+            resize_image(path, width=width, height=height)
+        if max_width:
+            shrink_image(path, max_width)
+    except Exception:
+        try:
+            os.remove(path)
+        except OSError:
+            pass  # best-effort cleanup of failed preview render
+        raise
     temp_files.append(path)
-    canvas.saveAsImage(path)
-    if width is not None or height is not None:
-        resize_image(path, width=width, height=height)
-    if max_width:
-        shrink_image(path, max_width)
     return path
 
 

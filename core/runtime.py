@@ -124,12 +124,23 @@ class QgisRuntime:
             finally:
                 self._saving_migrated = False
 
-    def preview_canvas(self, width=None, height=None, max_width=None):
+    def preview_canvas(self, width=None, height=None, max_width=None, extent=None, layer=None):
         """Save the current map canvas to a temporary PNG and return its path.
 
         ``width``/``height`` resize the output image; ``max_width`` shrinks a wider image.
+        ``extent`` ([xmin, ymin, xmax, ymax] in project CRS) or ``layer`` (name or ID)
+        renders that view without altering the canvas extent.
         """
-        return _preview_canvas(self._canvas(), self._temp_files, width=width, height=height, max_width=max_width)
+        resolved_layer = self.resolve_layer(layer) if isinstance(layer, str) else layer
+        return _preview_canvas(
+            self._canvas(),
+            self._temp_files,
+            width=width,
+            height=height,
+            max_width=max_width,
+            extent=extent,
+            layer=resolved_layer,
+        )
 
     def summary(self, max_fields=DEFAULT_SUMMARY_MAX_FIELDS, compact=False, layer=None):
         """Print the project in a few lines, or detailed metadata for one ``layer``."""

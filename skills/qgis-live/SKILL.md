@@ -24,13 +24,22 @@ The client is `client/qgis_remote.py` inside the plugin directory. Set `QGIS_PLU
 
 If `qgis-remote` is installed (`pipx install git+https://github.com/petrologyF/qgis_code`), use `qgis-remote` directly instead of `python "<plugin_dir>/client/qgis_remote.py"`, and run `qgis-remote --install-skill` to install or update this skill. The client uses only the standard library and connects over a per-process named pipe (`\\.\pipe\qgis_code_remote_<pid>`) on Windows or a Unix domain socket (`$TMPDIR/qgis_code_remote_<pid>`, `/tmp` if `TMPDIR` is unset) on macOS and Linux, where `<pid>` is the QGIS process ID.
 
-PowerShell (here-string piped; the closing `'@` sits at column 0):
+PowerShell: define the client once per session, then every call is `& $qr @qa ...`:
+
+```powershell
+if (Get-Command qgis-remote -ErrorAction SilentlyContinue) { $qr = 'qgis-remote'; $qa = @() }
+else { $qr = 'python'; $qa = @("$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\qgis_code\client\qgis_remote.py") }
+```
 
 ```powershell
 @'
 summary()
-'@ | python "$env:APPDATA\QGIS\QGIS3\profiles\default\python\plugins\qgis_code\client\qgis_remote.py" -
+'@ | & $qr @qa -
 ```
+
+- Run several calls as separate plain statements. Do not wrap them in a helper function: a function defined before the pipeline can change the evaluation order and any timing.
+- To time a run, put one call inside `Measure-Command { ... }`.
+- The closing `'@` of a here-string stays at column 0.
 
 Git Bash heredoc (needs `/c/...` style paths):
 
@@ -44,9 +53,11 @@ EOF
 | Flag | Effect |
 |---|---|
 | `-` / `script.py` | Read code from stdin / a UTF-8 file |
-| `--preview` | After the run, save the canvas PNG and print its path (alone: no code, preview only) |
+| `--preview` | After the run, save the canvas PNG and print its path and size `(WxH)` (alone: no code, preview only) |
 | `--preview-width N` | Max preview width in px (default 500) |
 | `--preview-out PATH` | Copy the preview PNG to PATH and print PATH |
+| `--preview-extent XMIN,YMIN,XMAX,YMAX` | Render this extent (project CRS) instead of the canvas view; the canvas itself is not changed |
+| `--preview-layer NAME` | Render zoomed to the layer's extent (name or id); cannot be combined with `--preview-extent` |
 | `--wait TID` | Poll background task TID until done (`--wait-interval` s, default 1) |
 | `--json` | Print the raw reply JSON `{ok, output, snapshot}` |
 | `--auto-restore` | Restore the pre-run snapshot if the script fails |

@@ -283,6 +283,51 @@ class SummaryTest(unittest.TestCase):
             if os.path.exists(tif_path):
                 os.remove(tif_path)
 
+    def test_preview_canvas_extent_and_layer_preserve_canvas_extent(self):
+        from qgis.core import QgsCoordinateReferenceSystem, QgsFeature, QgsGeometry, QgsRectangle
+        from qgis.gui import QgsMapCanvas
+        from qgis_code.core.runtime import QgisRuntime
+
+        canvas = QgsMapCanvas()
+        canvas.resize(400, 300)
+        canvas.setDestinationCrs(QgsCoordinateReferenceSystem("EPSG:3857"))
+        canvas.setExtent(QgsRectangle(0.0, 0.0, 100.0, 100.0))
+        orig_extent = QgsRectangle(canvas.extent())  # the canvas widens it to its own aspect ratio
+
+        layer = QgsVectorLayer("Point?crs=EPSG:4326", "pts", "memory")
+        feat = QgsFeature(layer.fields())
+        feat.setGeometry(QgsGeometry.fromWkt("POINT(139.7 35.6)"))
+        layer.dataProvider().addFeature(feat)
+        QgsProject.instance().addMapLayer(layer)
+        canvas.setLayers([layer])
+
+        iface = MagicMock()
+        iface.mapCanvas.return_value = canvas
+        rt = QgisRuntime(iface)
+
+        p_ext = rt.preview_canvas(max_width=200, extent=[1000.0, 2000.0, 3000.0, 4000.0])
+        try:
+            self.assertTrue(os.path.isfile(p_ext))
+            self.assertFalse(QImage(p_ext).isNull())
+            self.assertLessEqual(QImage(p_ext).width(), 200)
+            self.assertEqual(canvas.extent(), orig_extent)
+        finally:
+            if os.path.exists(p_ext):
+                os.remove(p_ext)
+
+        p_lyr = rt.preview_canvas(max_width=200, layer="pts")
+        try:
+            self.assertTrue(os.path.isfile(p_lyr))
+            self.assertFalse(QImage(p_lyr).isNull())
+            self.assertEqual(canvas.extent(), orig_extent)
+        finally:
+            if os.path.exists(p_lyr):
+                os.remove(p_lyr)
+
+        ok_missing, out_missing = rt.execute("preview_canvas(layer='nonexistent_layer')")
+        self.assertFalse(ok_missing)
+        self.assertIn("not found", out_missing)
+
 
 if __name__ == "__main__":
     unittest.main()

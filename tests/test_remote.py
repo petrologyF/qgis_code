@@ -198,6 +198,69 @@ class RemoteServerTest(unittest.TestCase):
             parsed = json.loads(out2.strip())
             self.assertTrue(parsed["ok"])
 
+    def test_preview_prints_png_size_and_handles_invalid_png(self):
+        import struct
+
+        ihdr = struct.pack(">IIBBBBB", 120, 80, 8, 2, 0, 0, 0)
+        tiny_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00"
+        with tempfile.TemporaryDirectory() as tmp:
+            src_png = Path(tmp) / "tiny.png"
+            src_png.write_bytes(tiny_png)
+            dest_png = Path(tmp) / "out.png"
+            self.runtime.execute.return_value = (True, str(src_png))
+            self.assertTrue(self.server.start())
+
+            code, out, err = self.run_client("", "--preview")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out.strip(), f"{src_png} (120x80)")
+
+            code_out, out_out, err_out = self.run_client("", "--preview", "--preview-out", str(dest_png))
+            self.assertEqual(code_out, 0, err_out)
+            self.assertEqual(out_out.strip(), f"{dest_png} (120x80)")
+
+            code_json, out_json, err_json = self.run_client("", "--preview", "--json")
+            self.assertEqual(code_json, 0, err_json)
+            parsed = json.loads(out_json.strip())
+            self.assertEqual(set(parsed.keys()), {"ok", "output", "snapshot"})
+            self.assertEqual(parsed["output"], str(src_png))
+
+            bad_png = Path(tmp) / "bad.png"
+            bad_png.write_bytes(b"not-a-png")
+            self.runtime.execute.return_value = (True, str(bad_png))
+            code_bad, out_bad, err_bad = self.run_client("", "--preview")
+            self.assertEqual(code_bad, 0, err_bad)
+            self.assertEqual(out_bad.strip(), str(bad_png))
+
+    def test_preview_extent_and_layer_flags_and_validation(self):
+        self.assertTrue(self.server.start())
+        code, _, err = self.run_client("", "--preview", "--preview-extent", "10,20,30,40")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "preview_canvas(max_width=500, extent=[10.0, 20.0, 30.0, 40.0])",
+            self.runtime.execute.call_args[0][0],
+        )
+
+        code_l, _, err_l = self.run_client("", "--preview", "--preview-layer", "roads")
+        self.assertEqual(code_l, 0, err_l)
+        self.assertIn(
+            "preview_canvas(max_width=500, layer='roads')",
+            self.runtime.execute.call_args[0][0],
+        )
+
+        code_mutex, _, err_mutex = self.run_client(
+            "", "--preview", "--preview-extent", "0,0,1,1", "--preview-layer", "roads"
+        )
+        self.assertEqual(code_mutex, 2)
+        self.assertIn("not allowed with argument", err_mutex)
+
+        self.runtime.execute.reset_mock()
+        for bad_ext in ("1,2,3", "a,b,c,d", "10,20,10,40", "1,2,3,nan"):
+            with self.subTest(bad_ext=bad_ext):
+                code_bad, _, err_bad = self.run_client("", "--preview", "--preview-extent", bad_ext)
+                self.assertEqual(code_bad, 1)
+                self.assertIn("--preview-extent", err_bad)
+        self.runtime.execute.assert_not_called()
+
     def test_auto_restore_and_wait_and_on_state(self):
         import json
 

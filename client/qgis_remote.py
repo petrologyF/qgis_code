@@ -11,10 +11,12 @@ Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached, 3 timeou
 """
 import argparse
 import json
+import math
 import os
 import shutil
 import socket
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -205,6 +207,17 @@ def parse_args():
     parser.add_argument("--preview", action="store_true", help="save a map image and print its path")
     parser.add_argument("--preview-width", type=int, default=500, help="max width in px for --preview (default: 500)")
     parser.add_argument("--preview-out", help="copy the resulting preview PNG to PATH and print PATH")
+    preview_target = parser.add_mutually_exclusive_group()
+    preview_target.add_argument(
+        "--preview-extent",
+        metavar="XMIN,YMIN,XMAX,YMAX",
+        help="render --preview at XMIN,YMIN,XMAX,YMAX (project CRS) without changing the canvas",
+    )
+    preview_target.add_argument(
+        "--preview-layer",
+        metavar="NAME",
+        help="render --preview zoomed to layer NAME or ID without changing the canvas",
+    )
     parser.add_argument("--wait", metavar="TID", help="poll background task TID until it finishes")
     parser.add_argument("--wait-interval", type=float, default=1.0, help="polling interval in seconds for --wait")
     parser.add_argument("--json", action="store_true", help="print the raw reply JSON")
@@ -244,11 +257,39 @@ def _write_all(pipe, payload):
         view = view[written:]
 
 
-def send(pipe_name, code, preview=False, preview_width=500, timeout=DEFAULT_TIMEOUT_SEC):
+def parse_preview_extent(raw):
+    """Parse 'XMIN,YMIN,XMAX,YMAX' into [xmin, ymin, xmax, ymax] floats, or raise ValueError."""
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 4 or any(not p for p in parts):
+        raise ValueError(f"Invalid --preview-extent {raw!r}: expected XMIN,YMIN,XMAX,YMAX.")
+    try:
+        vals = [float(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError(f"Invalid --preview-extent {raw!r}: coordinates must be numbers.") from exc
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError(f"Invalid --preview-extent {raw!r}: coordinates must be finite.")
+    xmin, ymin, xmax, ymax = vals
+    if xmin >= xmax or ymin >= ymax:
+        raise ValueError(f"Invalid --preview-extent {raw!r}: require XMIN < XMAX and YMIN < YMAX.")
+    return vals
+
+
+def send(
+    pipe_name,
+    code,
+    preview=False,
+    preview_width=500,
+    preview_extent=None,
+    preview_layer=None,
+    timeout=DEFAULT_TIMEOUT_SEC,
+):
     """Send the code to QGIS and return its reply. Raise OSError/TimeoutError/ValueError on failure."""
-    payload = (
-        json.dumps({"code": code, "preview": bool(preview), "preview_width": int(preview_width)}) + "\n"
-    ).encode("utf-8")
+    payload_dict = {"code": code, "preview": bool(preview), "preview_width": int(preview_width)}
+    if preview_extent is not None:
+        payload_dict["preview_extent"] = [float(v) for v in preview_extent]
+    if preview_layer is not None:
+        payload_dict["preview_layer"] = str(preview_layer)
+    payload = (json.dumps(payload_dict) + "\n").encode("utf-8")
     if len(payload) > MAX_REQUEST_BYTES:
         raise ValueError("Request is too large.")
     result = {}
@@ -294,6 +335,36 @@ def send(pipe_name, code, preview=False, preview_width=500, timeout=DEFAULT_TIME
     if "error" in result:
         raise result["error"]
     return result["reply"]
+
+
+def _read_png_size(path):
+    """Return (width, height) from a PNG IHDR header, or None on any read/format error."""
+    try:
+        with open(path, "rb") as f:
+            header = f.read(24)
+    except OSError:
+        return None
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        return None
+    try:
+        width, height = struct.unpack(">II", header[16:24])
+    except struct.error:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _annotate_preview_size(output):
+    lines = output.splitlines()
+    for idx in range(len(lines) - 1, -1, -1):
+        candidate = lines[idx].strip()
+        if candidate and os.path.isfile(candidate):
+            size = _read_png_size(candidate)
+            if size is not None:
+                lines[idx] = f"{candidate} ({size[0]}x{size[1]})"
+            return "\n".join(lines)
+    return output
 
 
 def _copy_preview_out(output, dest_path):
@@ -384,6 +455,14 @@ def main():
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
 
+    preview_extent = None
+    if args.preview_extent is not None:
+        try:
+            preview_extent = parse_preview_extent(args.preview_extent)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return EXIT_SCRIPT_FAILED
+
     if args.list:
         entries = build_live_entries(read_instances(), list_pipes())
         if args.json:
@@ -434,6 +513,8 @@ def main():
             code,
             preview=args.preview,
             preview_width=args.preview_width,
+            preview_extent=preview_extent,
+            preview_layer=args.preview_layer,
             timeout=args.timeout,
         )
     except ValueError as exc:
@@ -453,6 +534,8 @@ def main():
     output = reply["output"]
     if args.preview_out and reply["ok"]:
         output = _copy_preview_out(output, args.preview_out)
+    if args.preview and reply["ok"] and not args.json:
+        output = _annotate_preview_size(output)
 
     if args.json:
         print(json.dumps(reply, ensure_ascii=False))
