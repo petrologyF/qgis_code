@@ -93,11 +93,20 @@ class QgisRuntime:
         self._live_tasks = {}
         self._temp_files = []
         self._saving_migrated = False
-        cleanup_temp_files()
+        project_file = QgsProject.instance().fileName()
+        cleanup_temp_files(project_dir=Path(project_file).parent if project_file else None)
         weak_self = weakref.ref(self)
-        QgsProject.instance().projectSaved.connect(lambda: (r := weak_self()) and r._on_project_saved())
+        self._project_saved_slot = lambda: (r := weak_self()) and r._on_project_saved()
+        QgsProject.instance().projectSaved.connect(self._project_saved_slot)
 
     def cleanup(self):
+        slot = getattr(self, "_project_saved_slot", None)
+        if slot is not None:
+            self._project_saved_slot = None
+            try:
+                QgsProject.instance().projectSaved.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
         for path in self._temp_files:
             try:
                 os.remove(path)
@@ -237,6 +246,11 @@ class QgisRuntime:
         persisted = persist_temporary_layers(project, known, self.layer_dir, errors=errors)
         parts.extend(f"saved '{n}' -> {p}" for n, p in persisted)
         parts.extend(f"warning: {e}" for e in errors)
+        temp_rasters = _find_temp_rasters(project, known)
+        if temp_rasters:
+            parts.append(
+                "[Warning] Temporary raster layer(s) not persisted to GeoPackage: " + ", ".join(temp_rasters)
+            )
         return chr(10).join(parts)
 
     def alg_info(self, alg_id):
@@ -265,7 +279,7 @@ class QgisRuntime:
 
     def take_snapshot(self):
         """Save a temporary .qgz snapshot of the project (without altering project fileName/dirty state)."""
-        return _take_snapshot(QgsProject.instance())
+        return _take_snapshot(QgsProject.instance(), temp_files=self._temp_files)
 
     def _latest_snapshot(self):
         return _latest_snapshot_for_project(QgsProject.instance())

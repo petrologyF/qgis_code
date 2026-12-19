@@ -96,6 +96,19 @@ class RuntimeAsyncTest(unittest.TestCase):
         res = self.runtime.tasks.status("task1", consume=True)
         self.assertEqual(res["state"], "ok")
 
+    def test_collect_task_results_warns_on_temp_raster(self):
+        from qgis.core import QgsProcessingContext, QgsRasterLayer
+
+        project = QgsProject.instance()
+        context = QgsProcessingContext()
+        context.setProject(project)
+        temp_tif = Path(self.tmp.name) / "tmp_rast.tif"
+        temp_tif.write_bytes(b"")
+        rlayer = QgsRasterLayer(str(temp_tif), "tmp_rast", "gdal")
+        context.temporaryLayerStore().addMapLayer(rlayer)
+        text = self.runtime._collect_task_results(project, context, {"OUTPUT": rlayer.id()})
+        self.assertIn("[Warning] Temporary raster layer(s) not persisted to GeoPackage: tmp_rast", text)
+
 
 if __name__ == "__main__":
     unittest.main()

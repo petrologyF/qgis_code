@@ -43,6 +43,8 @@ class TaskTracker:
             return
         now = time.monotonic()
         self._results.append((tid, entry[0], bool(ok), text))
+        if len(self._results) > _MAX_FINISHED:
+            del self._results[: len(self._results) - _MAX_FINISHED]
         self._finished[tid] = (entry[0], bool(ok), text, now)
         self._prune_finished(now)
         if not self._pending and self.on_all_done is not None:

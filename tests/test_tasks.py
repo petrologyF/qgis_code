@@ -67,6 +67,17 @@ class TestTaskTracker(unittest.TestCase):
         self.assertEqual(tr.status("task2")["state"], "unknown")
         self.assertEqual(tr.status("task106")["state"], "ok")
 
+    def test_results_list_is_capped(self):
+        tr = TaskTracker()
+        for i in range(105):
+            tid = tr.start(f"job{i}")
+            tr.finish(tid, True, f"out{i}")
+        self.assertEqual(len(tr._results), 100)
+        ok, report = tr.take_report()
+        self.assertTrue(ok)
+        self.assertNotIn("job0", report)
+        self.assertIn("job104", report)
+
 
 if __name__ == "__main__":
     unittest.main()

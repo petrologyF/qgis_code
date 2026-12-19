@@ -165,6 +165,7 @@ def migrate_temp_gpkgs_on_save(project, layer_dir):
         (Path(QgsProcessingUtils.tempFolder()) / "unsaved_project_ai_layers.gpkg").resolve(),
     }
     migrated = False
+    copied_source = None
     for lyr in list(project.mapLayers().values()):
         if not isinstance(lyr, QgsVectorLayer) or lyr.providerType() != "ogr":
             continue
@@ -182,6 +183,10 @@ def migrate_temp_gpkgs_on_save(project, layer_dir):
         table = next((p[len("layername="):] for p in rest.split("|") if p.startswith("layername=")), None)
         if not target_gpkg.exists():
             shutil.copy2(src_path, target_gpkg)
+            copied_source = src_path
+            new_source = f"{target_gpkg}|layername={table}" if table else str(target_gpkg)
+            lyr.setDataSource(new_source, name, "ogr")
+        elif src_path == copied_source and (not table or table in _gpkg_layer_names(target_gpkg)):
             new_source = f"{target_gpkg}|layername={table}" if table else str(target_gpkg)
             lyr.setDataSource(new_source, name, "ogr")
         else:

@@ -89,6 +89,22 @@ class KnowledgeTest(unittest.TestCase):
         self.assertEqual(self.k.load_skill("a" * 65 + "1"), "b1")
         self.assertEqual(self.k.load_skill("a" * 65 + "2"), "b2")
 
+    def test_save_skill_prevents_slug_collision_but_allows_same_name(self):
+        self.k.save_skill("My Skill", "desc1", "body1")
+        with self.assertRaises(ValueError):
+            self.k.save_skill("my-skill", "desc2", "body2")
+        self.assertEqual(self.k.load_skill("My Skill"), "body1")
+
+        # Re-saving under the exact same name is allowed.
+        self.k.save_skill("My Skill", "desc1 updated", "body1 updated")
+        self.assertEqual(self.k.load_skill("My Skill"), "body1 updated")
+
+        # Legacy skill files without a name: header are treated as same-name.
+        self.k.skills_dir.mkdir(parents=True, exist_ok=True)
+        (self.k.skills_dir / "legacy.md").write_text("description: old\n\nold body\n", encoding="utf-8")
+        self.k.save_skill("legacy", "new", "new body")
+        self.assertEqual(self.k.load_skill("legacy"), "new body")
+
 
 @unittest.skipUnless(HAS_QGIS, "QGIS Python bindings are not available")
 class QgisPersistenceTest(unittest.TestCase):
@@ -207,7 +223,76 @@ class QgisPersistenceTest(unittest.TestCase):
                 self.assertIn("saved_proj_ai_layers.gpkg", layer.source())
                 self.assertTrue((Path(tmp) / "saved_proj_ai_layers.gpkg").is_file())
             finally:
+                rt.cleanup()
                 project.clear()
+
+    def test_migrate_two_memory_layers_no_duplicate_tables(self):
+        from unittest.mock import MagicMock
+        from qgis_code.core.runtime import QgisRuntime, _gpkg_layer_names, persist_temporary_layers
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            project = QgsProject.instance()
+            project.clear()
+            rt = QgisRuntime(MagicMock(), layer_dir=Path(tmp) / "fallback")
+            try:
+                lyr_a = self._memory_layer("A")
+                lyr_b = self._memory_layer("B")
+                project.addMapLayers([lyr_a, lyr_b])
+                persist_temporary_layers(project, set(), rt.layer_dir)
+                qgz_path = Path(tmp) / "two_layers.qgz"
+                self.assertTrue(project.write(str(qgz_path)))
+                target_gpkg = Path(tmp) / "two_layers_ai_layers.gpkg"
+                self.assertEqual(_gpkg_layer_names(target_gpkg), {"A", "B"})
+                self.assertTrue(lyr_a.isValid())
+                self.assertTrue(lyr_b.isValid())
+                self.assertIn("two_layers_ai_layers.gpkg|layername=A", lyr_a.source())
+                self.assertIn("two_layers_ai_layers.gpkg|layername=B", lyr_b.source())
+            finally:
+                rt.cleanup()
+                project.clear()
+
+    def test_cleanup_disconnects_project_saved_and_removes_snapshots(self):
+        from unittest.mock import MagicMock, patch
+        from qgis_code.core.runtime import QgisRuntime
+        from qgis_code.core.snapshot import cleanup_temp_files
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            project = QgsProject.instance()
+            project.clear()
+            rt = QgisRuntime(MagicMock(), layer_dir=Path(tmp) / "fallback")
+            try:
+                snap = rt.take_snapshot()
+                self.assertIsNotNone(snap)
+                self.assertTrue(Path(snap).is_file())
+                rt.cleanup()
+                rt.cleanup()  # idempotent
+                self.assertFalse(Path(snap).is_file())
+                with patch.object(rt, "_on_project_saved") as mock_saved:
+                    project.write(str(Path(tmp) / "after_cleanup.qgz"))
+                    mock_saved.assert_not_called()
+            finally:
+                project.clear()
+
+            # Snapshot TTL and max-5 retention in project_dir without touching other files.
+            proj_dir = Path(tmp) / "proj"
+            proj_dir.mkdir()
+            other = proj_dir / "other.qgz"
+            other.write_text("keep", encoding="utf-8")
+            now = 1_700_000_000.0
+            os.utime(other, (now - 100_000, now - 100_000))
+            snaps = []
+            for i in range(7):
+                p = proj_dir / f"qgis_code_snap_{i}.qgz"
+                p.write_text(f"s{i}", encoding="utf-8")
+                mtime = now - (i * 100) if i < 5 else now - 10_000 - i
+                os.utime(p, (mtime, mtime))
+                snaps.append(p)
+            with patch("qgis_code.core.snapshot.time.time", return_value=now):
+                removed = cleanup_temp_files(max_age_sec=3600, temp_dir=Path(tmp) / "empty_tmp", project_dir=proj_dir)
+            self.assertEqual(removed, 2)
+            self.assertTrue(other.is_file())
+            remaining = sorted(p.name for p in proj_dir.glob("qgis_code_snap_*.qgz"))
+            self.assertEqual(remaining, [f"qgis_code_snap_{i}.qgz" for i in range(5)])
 
 
 if __name__ == "__main__":

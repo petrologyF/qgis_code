@@ -62,14 +62,16 @@ class PluginSmokeTest(unittest.TestCase):
             self.assertIsNotNone(plugin.remote_action)
             self.assertIsNotNone(plugin.safe_mode_action)
             self.assertIsNotNone(plugin.restore_action)
+            self.assertIsNotNone(plugin.timeout_action)
             self.assertEqual(plugin.status_label.text(), "QGIS_code: OFF")
             self.assertIsNotNone(plugin.provider)
-            self.assertEqual(self.iface.addPluginToMenu.call_count, 3)
+            self.assertEqual(self.iface.addPluginToMenu.call_count, 4)
         finally:
             plugin.unload()
         self.assertIsNone(plugin.remote_action)
         self.assertIsNone(plugin.safe_mode_action)
         self.assertIsNone(plugin.restore_action)
+        self.assertIsNone(plugin.timeout_action)
         self.assertIsNone(plugin.status_label)
         self.assertIsNone(plugin.provider)
 
@@ -208,6 +210,39 @@ class PluginSmokeTest(unittest.TestCase):
                 self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
         finally:
             plugin.unload()
+
+    def test_execution_timeout_setting_persists_and_updates_runtime(self):
+        from qgis.PyQt.QtWidgets import QInputDialog
+        from qgis_code.core.constants import DEFAULT_TIMEOUT_SEC
+        from qgis_code.plugin import TIMEOUT_SETTING, QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            self.assertEqual(plugin._create_runtime().timeout, DEFAULT_TIMEOUT_SEC)
+            with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
+                mock_server_cls.return_value.start.return_value = True
+                plugin.set_external_control(True)
+                self.assertEqual(plugin.runtime.timeout, DEFAULT_TIMEOUT_SEC)
+
+                with patch.object(QInputDialog, "getInt", return_value=(45, True)):
+                    plugin.timeout_action.trigger()
+                self.assertEqual(QSettings().value(TIMEOUT_SETTING, type=int), 45)
+                self.assertEqual(plugin.runtime.timeout, 45)
+
+                with patch.object(QInputDialog, "getInt", return_value=(99, False)):
+                    plugin.timeout_action.trigger()
+                self.assertEqual(QSettings().value(TIMEOUT_SETTING, type=int), 45)
+                self.assertEqual(plugin.runtime.timeout, 45)
+        finally:
+            plugin.unload()
+
+        plugin2 = QgisCodePlugin(self.iface)
+        plugin2.initGui()
+        try:
+            self.assertEqual(plugin2._create_runtime().timeout, 45)
+        finally:
+            plugin2.unload()
 
 
 if __name__ == "__main__":

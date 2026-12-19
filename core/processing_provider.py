@@ -7,9 +7,11 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsFeatureSink,
     QgsFileDownloader,
+    QgsGeometry,
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingException,
+    QgsProcessingOutputNumber,
     QgsProcessingOutputString,
     QgsProcessingFeatureSource,
     QgsProcessingParameterBoolean,
@@ -184,6 +186,35 @@ class ValidateLayerAlgorithm(QgsProcessingAlgorithm):
         return {"REPORT": json.dumps(report, ensure_ascii=False)}
 
 
+def _coerce_geometry_type(geom, target_type, want_multi):
+    """Convert a repaired geometry to ``target_type`` (and multi-part if ``want_multi``), or return None."""
+    if geom is None or geom.isNull() or geom.isEmpty():
+        return None
+    if QgsWkbTypes.flatType(geom.wkbType()) == QgsWkbTypes.GeometryCollection or geom.type() != target_type:
+        parts = [
+            p
+            for p in geom.asGeometryCollection()
+            if p is not None and not p.isNull() and not p.isEmpty() and p.type() == target_type
+        ]
+        if not parts:
+            return None
+        if len(parts) == 1:
+            geom = parts[0]
+        else:
+            flat_parts = [
+                sub
+                for p in parts
+                for sub in (p.asGeometryCollection() if p.isMultipart() else [p])
+                if sub is not None and not sub.isNull() and not sub.isEmpty()
+            ]
+            geom = QgsGeometry.collectGeometry(flat_parts)
+    if geom is None or geom.isNull() or geom.isEmpty() or geom.type() != target_type:
+        return None
+    if want_multi and not geom.isMultipart():
+        geom.convertToMultiType()
+    return geom
+
+
 class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
     """Copy a layer into a metric CRS (auto UTM when none is given) and optionally repair geometries."""
 
@@ -204,6 +235,7 @@ class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
         )
         self.addParameter(QgsProcessingParameterFeatureSink("OUTPUT", "Metric layer"))
         self.addOutput(QgsProcessingOutputString("CRS", "CRS used"))
+        self.addOutput(QgsProcessingOutputNumber("SKIPPED_FEATURES", "Skipped features"))
 
     def processAlgorithm(self, parameters, context, feedback):
         source = self.parameterAsSource(parameters, "INPUT", context)
@@ -237,10 +269,13 @@ class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
             raise QgsProcessingException("Could not create the output layer.")
         xform = QgsCoordinateTransform(src_crs, target, context.transformContext())
         needs_transform = src_crs != target
+        target_type = QgsWkbTypes.geometryType(out_wkb)
+        want_multi = QgsWkbTypes.isMultiType(out_wkb)
+        skipped = 0
         total = max(0, source.featureCount())
         for i, feat in enumerate(source.getFeatures(QgsFeatureRequest(), _SKIP_VALIDITY)):
             if feedback.isCanceled():
-                break
+                raise QgsProcessingException("Canceled")
             if total:
                 feedback.setProgress(100.0 * i / total)
             geom = feat.geometry()
@@ -251,12 +286,17 @@ class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
                         raise QgsProcessingException(f"Failed to transform feature {feat.id()}.")
                 if fix and not geom.isEmpty() and not geom.isGeosValid():
                     fixed = geom.makeValid()
-                    if fixed is not None and not fixed.isNull():
-                        geom = fixed
+                    coerced = _coerce_geometry_type(fixed, target_type, want_multi)
+                    if coerced is None:
+                        skipped += 1
+                        continue
+                    geom = coerced
                 feat.setGeometry(geom)
             if not sink.addFeature(feat, QgsFeatureSink.FastInsert):
                 raise QgsProcessingException(f"Failed to write feature {feat.id()} to output.")
-        return {"OUTPUT": dest_id, "CRS": target.authid()}
+        if skipped:
+            feedback.pushWarning(f"Skipped {skipped} feature(s) with no matching geometry after repair.")
+        return {"OUTPUT": dest_id, "CRS": target.authid(), "SKIPPED_FEATURES": skipped}
 
 
 class QgisCodeProcessingProvider(QgsProcessingProvider):

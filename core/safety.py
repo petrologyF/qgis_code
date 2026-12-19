@@ -118,6 +118,27 @@ def _collect_aliases(tree):
                     module_aliases.setdefault(local, set()).add(f"{node.module}.{alias.name}")
                 if top in ("os", "subprocess", "builtins", "runpy"):
                     imported_funcs.setdefault(local, set()).add((top, alias.name))
+    # Propagate simple variable aliases (e.g. f = open, op = io.open, b = builtins).
+    assigns = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Name, ast.Attribute))
+    ]
+    for _ in range(4):
+        changed = False
+        for node in assigns:
+            targets = _resolve_dotted_names(node.value, module_aliases)
+            if not targets:
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bucket = module_aliases.setdefault(target.id, set())
+                    before = len(bucket)
+                    bucket.update(targets)
+                    if len(bucket) != before:
+                        changed = True
+        if not changed:
+            break
     return module_aliases, imported_funcs
 
 
@@ -225,20 +246,25 @@ def _is_os_dangerous_attr(attr):
     return attr in _OS_DANGEROUS_NAMES or attr.startswith(_OS_DANGEROUS_PREFIXES)
 
 
-def _open_mode_is_risky(node, owners):
+_OPEN_TARGETS = {"open", "io.open", "builtins.open", "os.open"}
+
+
+def _open_mode_is_risky(node, is_bound_path=False):
     """Return a reason string if an open() call writes or uses a dynamic mode, else ''."""
-    is_builtin_or_io = isinstance(node.func, ast.Name) or any(o == "io" for o in owners)
-    mode_idx = 1 if is_builtin_or_io else 0
+    mode_idx = 0 if is_bound_path else 1
     mode_node = node.args[mode_idx] if len(node.args) > mode_idx else None
     if mode_node is None:
         for kw in node.keywords:
-            if kw.arg == "mode":
+            if kw.arg in ("mode", "flags"):
                 mode_node = kw.value
                 break
     if mode_node is None:
         return ""
     if isinstance(mode_node, ast.Constant):
-        mode = str(mode_node.value)
+        val = mode_node.value
+        if isinstance(val, int) and not isinstance(val, bool):
+            return "Writes file via open()" if val != 0 else ""
+        mode = str(val)
         if any(m in mode for m in ("w", "a", "x", "+")):
             return "Writes file via open()"
         return ""
@@ -302,9 +328,13 @@ def _call_security_reasons(node, module_aliases, imported_funcs):
         reasons.append(f"Calls {attr}()")
     if attr in _FILE_MUTATING_FUNCS or name in _FILE_MUTATING_FUNCS:
         reasons.append(f"File mutation via {attr or name}()")
-    if name == "open" or attr == "open":
-        owners = _resolve_dotted_names(func.value, module_aliases) if isinstance(func, ast.Attribute) else set()
-        open_reason = _open_mode_is_risky(node, owners)
+    call_names = _resolve_dotted_names(func, module_aliases)
+    if call_names & _OPEN_TARGETS:
+        open_reason = _open_mode_is_risky(node, is_bound_path=False)
+        if open_reason:
+            reasons.append(open_reason)
+    elif attr == "open" or any(n == "Path.open" or n.endswith(".Path.open") for n in call_names):
+        open_reason = _open_mode_is_risky(node, is_bound_path=isinstance(func, ast.Attribute))
         if open_reason:
             reasons.append(open_reason)
     return reasons

@@ -104,22 +104,45 @@ class Knowledge:
         _atomic_write_text(self.memory_path, "".join(f"- {f}\n" for f in facts))
 
     # ---- skills -------------------------------------------------------
+    def _read_skill_name(self, path):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        head, _, _ = text.partition("\n\n")
+        for line in head.splitlines():
+            if line.startswith("name:"):
+                return line[len("name:"):].strip()
+        return None
+
     def save_skill(self, name, description, body):
-        slug = _slug(name)
+        clean_name = _one_line(name)
+        slug = _slug(clean_name)
         body = str(body).replace("\r\n", "\n").strip()
         if not body:
             raise ValueError("Skill body is empty.")
         if len(body) > MAX_SKILL_CHARS:
             raise ValueError(f"Skill body exceeds {MAX_SKILL_CHARS} characters.")
-        text = f"description: {_one_line(description)}\n\n{body}\n"
-        _atomic_write_text(self.skills_dir / f"{slug}.md", text)
+        path = self.skills_dir / f"{slug}.md"
+        if path.is_file():
+            existing_name = self._read_skill_name(path)
+            if existing_name is not None and existing_name != clean_name:
+                raise ValueError(
+                    f"Skill slug '{slug}' is already used by '{existing_name}'; cannot overwrite with '{clean_name}'."
+                )
+        text = f"name: {clean_name}\ndescription: {_one_line(description)}\n\n{body}\n"
+        _atomic_write_text(path, text)
         return slug
 
     def _split(self, path):
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         head, _, body = text.partition("\n\n")
-        desc = head[len("description:"):].strip() if head.startswith("description:") else ""
-        return desc, (body if desc or head.startswith("description:") else text).strip()
+        desc = ""
+        has_header = False
+        for line in head.splitlines():
+            if line.startswith("name:"):
+                has_header = True
+            elif line.startswith("description:"):
+                desc = line[len("description:"):].strip()
+                has_header = True
+        return desc, (body if has_header else text).strip()
 
     def load_skill(self, name):
         path = self.skills_dir / f"{_slug(name)}.md"

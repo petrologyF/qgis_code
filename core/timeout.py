@@ -46,6 +46,9 @@ class Deadline:
             except Exception:  # noqa: BLE001 - a failing callback must not hide the timeout
                 pass
 
+    # Per-line tracing is limited to generated-code frames (co_filename starting with "<")
+    # so the deadline never fires inside unrelated QGIS, Qt, or plugin handlers.
+    # Library, Qt, and plugin .py frames are skipped on call to keep overhead negligible.
     def _trace(self, frame, event, arg):
         # Skip library/Qt/plugin .py files so tracing stays fast and never hits unrelated UI handlers.
         if event == "call" and not frame.f_code.co_filename.startswith("<"):

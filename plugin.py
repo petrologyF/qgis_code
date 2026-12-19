@@ -4,8 +4,9 @@ from pathlib import Path
 
 from qgis.core import QgsApplication, QgsProcessingUtils, QgsProject
 from qgis.PyQt.QtCore import QSettings, QSignalBlocker
-from qgis.PyQt.QtWidgets import QAction, QLabel, QMessageBox
+from qgis.PyQt.QtWidgets import QAction, QInputDialog, QLabel, QMessageBox
 
+from .core.constants import DEFAULT_TIMEOUT_SEC
 from .core.knowledge import Knowledge, default_knowledge_dir
 from .core.processing_provider import QgisCodeProcessingProvider
 from .core.remote import PIPE_NAME, RemoteServer
@@ -13,6 +14,7 @@ from .core.runtime import QgisRuntime
 
 REMOTE_SETTING = "qgis_code/external_control"
 SAFE_MODE_SETTING = "qgis_code/safe_mode"
+TIMEOUT_SETTING = "qgis_code/exec_timeout"
 
 
 def _latest_snapshot():
@@ -35,6 +37,7 @@ class QgisCodePlugin:
         self.remote_action = None
         self.safe_mode_action = None
         self.restore_action = None
+        self.timeout_action = None
         self.status_label = None
 
     def initGui(self):
@@ -62,6 +65,11 @@ class QgisCodePlugin:
         self.restore_action.triggered.connect(self.restore_last_snapshot)
         self.iface.addPluginToMenu("QGIS_code", self.restore_action)
 
+        self.timeout_action = QAction("Execution timeout...", self.iface.mainWindow())
+        self.timeout_action.setToolTip("Set Python execution timeout in seconds (0 disables)")
+        self.timeout_action.triggered.connect(self._on_timeout_triggered)
+        self.iface.addPluginToMenu("QGIS_code", self.timeout_action)
+
         self.status_label = QLabel("QGIS_code: OFF", self.iface.mainWindow())
         bar = self.iface.statusBar()
         if bar is not None:
@@ -72,9 +80,30 @@ class QgisCodePlugin:
             self.set_external_control(True)
         self.remote_action.toggled.connect(self._on_remote_toggled)
 
+    def _exec_timeout(self):
+        val = QSettings().value(TIMEOUT_SETTING, DEFAULT_TIMEOUT_SEC, type=int)
+        return max(0, min(3600, int(val)))
+
+    def _on_timeout_triggered(self):
+        value, ok = QInputDialog.getInt(
+            self.iface.mainWindow(),
+            "Execution timeout",
+            "Timeout in seconds (0 disables):",
+            self._exec_timeout(),
+            0,
+            3600,
+        )
+        if not ok:
+            return
+        QSettings().setValue(TIMEOUT_SETTING, int(value))
+        if self.runtime is not None:
+            self.runtime.timeout = int(value)
+
     def _create_runtime(self):
         data_dir = default_knowledge_dir()
-        return QgisRuntime(self.iface, knowledge=Knowledge(data_dir), layer_dir=data_dir / "layers")
+        runtime = QgisRuntime(self.iface, knowledge=Knowledge(data_dir), layer_dir=data_dir / "layers")
+        runtime.timeout = self._exec_timeout()
+        return runtime
 
     def restore_last_snapshot(self):
         path = _latest_snapshot()
@@ -128,6 +157,8 @@ class QgisCodePlugin:
             return True
         if self.runtime is None:
             self.runtime = self._create_runtime()
+        else:
+            self.runtime.timeout = self._exec_timeout()
         remote = RemoteServer(
             self.runtime, name=PIPE_NAME, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
         )
@@ -179,7 +210,7 @@ class QgisCodePlugin:
                 bar.removeWidget(self.status_label)
             self.status_label.deleteLater()
             self.status_label = None
-        for attr in ("remote_action", "safe_mode_action", "restore_action"):
+        for attr in ("remote_action", "safe_mode_action", "restore_action", "timeout_action"):
             action = getattr(self, attr)
             if action is not None:
                 self.iface.removePluginMenu("QGIS_code", action)

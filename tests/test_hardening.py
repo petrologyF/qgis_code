@@ -37,9 +37,25 @@ class RiskTest(unittest.TestCase):
             "print(processing.run('qgis_code:validate_layer', {'INPUT': layer('a')})['REPORT'])",
             "summary()",
             "print(open('a.txt').read())",
+            "print(open('a.txt', 'r').read())",
+            "f = open\nf('a.txt', 'r').read()",
+            "import io\nio.open('a.txt', 'r').read()",
         ):
             with self.subTest(code=code):
                 self.assertEqual(classify_code_risk(code), "")
+
+    def test_open_alias_bypasses_flagged(self):
+        for code in (
+            "f = open\nf('x', 'w')",
+            "from io import open as myopen\nmyopen('x', 'w')",
+            "import builtins\nbuiltins.open('x', 'w')",
+            "builtins.open('x', 'w')",
+            "import io\nop = io.open\nop('x', 'w')",
+            "from os import open as os_open\nos_open('x', 1)",
+            "p_open = Path.open\np_open(p, 'w')",
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(classify_code_risk(code), f"Expected risk for: {code}")
 
 
 class ScrubTest(unittest.TestCase):

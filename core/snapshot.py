@@ -10,26 +10,43 @@ from .constants import TEMP_MAX_AGE_SEC, TEMP_PREFIXES
 from .logging_util import log_warning
 
 
-def cleanup_temp_files(max_age_sec=TEMP_MAX_AGE_SEC, temp_dir=None):
+def cleanup_temp_files(max_age_sec=TEMP_MAX_AGE_SEC, temp_dir=None, project_dir=None, keep_snapshots=5):
     """Delete stale qgis_code_* temporary files older than ``max_age_sec``."""
     base = Path(temp_dir or QgsProcessingUtils.tempFolder())
-    if not base.is_dir():
-        return 0
     cutoff = time.time() - max_age_sec
     removed = 0
-    for entry in base.iterdir():
-        if not entry.is_file() or not entry.name.startswith(TEMP_PREFIXES):
-            continue
-        try:
-            if entry.stat().st_mtime < cutoff:
-                entry.unlink()
-                removed += 1
-        except OSError as exc:
-            log_warning(f"Failed to remove stale temp file {entry}: {exc}")
+    if base.is_dir():
+        for entry in base.iterdir():
+            if not entry.is_file() or not entry.name.startswith(TEMP_PREFIXES):
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+                    removed += 1
+            except OSError as exc:
+                log_warning(f"Failed to remove stale temp file {entry}: {exc}")
+    if project_dir is not None:
+        proj = Path(project_dir)
+        if proj.is_dir():
+            snaps = []
+            for entry in proj.iterdir():
+                if entry.is_file() and entry.name.startswith("qgis_code_snap_") and entry.suffix == ".qgz":
+                    try:
+                        snaps.append((entry.stat().st_mtime, entry))
+                    except OSError as exc:
+                        log_warning(f"Failed to stat snapshot {entry}: {exc}")
+            snaps.sort(key=lambda item: item[0], reverse=True)
+            for idx, (mtime, entry) in enumerate(snaps):
+                if idx >= keep_snapshots or mtime < cutoff:
+                    try:
+                        entry.unlink()
+                        removed += 1
+                    except OSError as exc:
+                        log_warning(f"Failed to remove stale snapshot {entry}: {exc}")
     return removed
 
 
-def take_snapshot(project):
+def take_snapshot(project, temp_files=None):
     """Save a temporary .qgz snapshot of the project (without altering fileName/dirty state)."""
     snap_dir = str(Path(project.fileName()).parent) if project.fileName() else QgsProcessingUtils.tempFolder()
     fd, path = tempfile.mkstemp(prefix="qgis_code_snap_", suffix=".qgz", dir=snap_dir)
@@ -47,6 +64,8 @@ def take_snapshot(project):
         except OSError:
             pass  # best-effort cleanup of failed snapshot
         return None
+    if temp_files is not None:
+        temp_files.append(path)
     return path
 
 

@@ -103,6 +103,36 @@ class AlgorithmTest(unittest.TestCase):
         self.assertTrue(report["canceled"])
         self.assertFalse(report["ok"])
 
+    def test_prepare_metric_layer_bowtie_is_multipolygon_and_skips_non_matching_collection(self):
+        from qgis.core import QgsProcessingException, QgsProcessingFeedback, QgsWkbTypes
+
+        bowtie = "POLYGON((139 35, 140 36, 140 35, 139 36, 139 35))"
+        collapsed_line = "POLYGON((139 35, 140 35, 140 35, 139 35))"
+        spike_poly = "POLYGON((139 35, 140 35, 140 36, 139.5 36, 139.5 37, 139.5 36, 139 36, 139 35))"
+        layer = _polygon_layer([bowtie, collapsed_line, spike_poly])
+        warnings = []
+        fb = QgsProcessingFeedback()
+        fb.pushWarning = lambda msg: warnings.append(msg)
+        res = self.processing.run(
+            "qgis_code:prepare_metric_layer",
+            {"INPUT": layer, "FIX_GEOMETRIES": True, "OUTPUT": "memory:"},
+            feedback=fb,
+        )
+        out = res["OUTPUT"]
+        self.assertEqual(QgsWkbTypes.geometryType(out.wkbType()), QgsWkbTypes.PolygonGeometry)
+        self.assertTrue(QgsWkbTypes.isMultiType(out.wkbType()))
+        self.assertEqual(out.featureCount(), 2)
+        self.assertEqual(res["SKIPPED_FEATURES"], 1)
+        self.assertTrue(any("Skipped 1" in w for w in warnings))
+        for feat in out.getFeatures():
+            self.assertTrue(feat.geometry().isGeosValid())
+            self.assertTrue(feat.geometry().isMultipart())
+
+        fb_cancel = QgsProcessingFeedback()
+        fb_cancel.cancel()
+        with self.assertRaises(QgsProcessingException):
+            self.processing.run("qgis_code:prepare_metric_layer", {"INPUT": layer, "OUTPUT": "memory:"}, feedback=fb_cancel)
+
 
 if __name__ == "__main__":
     unittest.main()
