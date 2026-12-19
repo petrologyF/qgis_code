@@ -237,6 +237,63 @@ class ListCommandTest(unittest.TestCase):
         self.assertEqual(parsed[0]["project_path"], "")
         self.assertEqual(parsed[1]["pid"], 101)
         self.assertEqual(parsed[1]["project_title"], "Project A")
+        self.assertFalse(parsed[0]["stale"])
+        self.assertFalse(parsed[1]["stale"])
+
+
+class CodeStampTest(unittest.TestCase):
+    def test_stamp_changes_when_py_file_touched_and_skips_tests_and_pycache(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plugin.py").write_text("# plugin\n", encoding="utf-8")
+            (root / "metadata.txt").write_text("[general]\nversion=1.0.0\n", encoding="utf-8")
+            (root / "core").mkdir()
+            core_file = root / "core" / "mod.py"
+            core_file.write_text("x = 1\n", encoding="utf-8")
+            (root / "tests").mkdir()
+            test_file = root / "tests" / "test_mod.py"
+            test_file.write_text("x = 2\n", encoding="utf-8")
+            (root / "core" / "__pycache__").mkdir()
+            cache_file = root / "core" / "__pycache__" / "mod.py"
+            cache_file.write_text("x = 3\n", encoding="utf-8")
+
+            base_ts = 1_700_000_000.0
+            for p in (root / "plugin.py", core_file, test_file, cache_file):
+                os.utime(p, (base_ts, base_ts))
+
+            stamp1 = core_instances.compute_code_stamp(root)
+            self.assertEqual(stamp1, base_ts)
+            self.assertEqual(qr.compute_code_stamp(root), base_ts)
+
+            # Touching tests/ or __pycache__/ must not change the stamp.
+            os.utime(test_file, (base_ts + 100.0, base_ts + 100.0))
+            os.utime(cache_file, (base_ts + 200.0, base_ts + 200.0))
+            self.assertEqual(core_instances.compute_code_stamp(root), base_ts)
+            self.assertEqual(qr.compute_code_stamp(root), base_ts)
+
+            # Touching a runtime .py file updates the stamp.
+            os.utime(core_file, (base_ts + 10.0, base_ts + 10.0))
+            stamp2 = core_instances.compute_code_stamp(root)
+            self.assertEqual(stamp2, base_ts + 10.0)
+            self.assertEqual(qr.compute_code_stamp(root), base_ts + 10.0)
+
+    def test_client_compute_code_stamp_returns_none_outside_plugin_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "plugin.py").write_text("# only plugin\n", encoding="utf-8")
+            self.assertIsNone(qr.compute_code_stamp(root))
+
+    def test_write_and_read_preserves_code_stamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core_instances.write_instance(
+                321, "qgis_code_remote_321", directory=tmp, code_stamp=1_700_000_123.5
+            )
+            core_entries = core_instances.read_instances(directory=tmp)
+            client_entries = qr.read_instances(directory=tmp)
+            self.assertEqual(core_entries, client_entries)
+            self.assertEqual(core_entries[0]["code_stamp"], 1_700_000_123.5)
 
 
 if __name__ == "__main__":

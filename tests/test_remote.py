@@ -520,5 +520,90 @@ class PosixSocketClientTest(unittest.TestCase):
                 t.join(timeout=2)
 
 
+class StaleCodeWarningTest(unittest.TestCase):
+    def _run_main(self, argv, instances, live_pipes, disk_stamp, send_reply=None):
+        import contextlib
+        import io
+        import qgis_code.client.qgis_remote as qr
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        reply = send_reply or {"ok": True, "output": "ok", "snapshot": ""}
+        with unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch.object(
+            qr, "read_instances", return_value=instances
+        ), unittest.mock.patch.object(
+            qr, "list_pipes", return_value=live_pipes
+        ), unittest.mock.patch.object(
+            qr, "compute_code_stamp", return_value=disk_stamp
+        ), unittest.mock.patch.object(
+            qr, "read_code", return_value="print(1)\n"
+        ), unittest.mock.patch.object(
+            qr, "send", return_value=reply
+        ), contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = qr.main()
+        return rc, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_warns_when_selected_instance_is_older(self):
+        import qgis_code.client.qgis_remote as qr
+
+        inst = {"pid": 11, "pipe": "qgis_code_remote_11", "project_path": "", "project_title": "", "started": "", "code_stamp": 100.0}
+        rc, out, err = self._run_main(["qgis_remote.py", "-"], [inst], ["qgis_code_remote_11"], 105.0)
+        self.assertEqual(rc, qr.EXIT_OK)
+        self.assertEqual(out.strip(), "ok")
+        self.assertEqual(err.strip(), qr.STALE_CODE_WARNING)
+
+    def test_no_warning_when_equal_missing_or_outside_plugin_dir(self):
+        import qgis_code.client.qgis_remote as qr
+
+        inst_eq = {"pid": 11, "pipe": "qgis_code_remote_11", "project_path": "", "project_title": "", "started": "", "code_stamp": 100.0}
+        rc, _, err = self._run_main(["qgis_remote.py", "-"], [inst_eq], ["qgis_code_remote_11"], 100.0)
+        self.assertEqual(rc, qr.EXIT_OK)
+        self.assertEqual(err, "")
+
+        # Within 1.0s tolerance -> no warning
+        rc_tol, _, err_tol = self._run_main(["qgis_remote.py", "-"], [inst_eq], ["qgis_code_remote_11"], 101.0)
+        self.assertEqual(rc_tol, qr.EXIT_OK)
+        self.assertEqual(err_tol, "")
+
+        # Missing code_stamp (old plugin) -> no warning
+        inst_old = {"pid": 12, "pipe": "qgis_code_remote_12", "project_path": "", "project_title": "", "started": ""}
+        rc_old, _, err_old = self._run_main(["qgis_remote.py", "-"], [inst_old], ["qgis_code_remote_12"], 200.0)
+        self.assertEqual(rc_old, qr.EXIT_OK)
+        self.assertEqual(err_old, "")
+
+        # Client not in a plugin dir (disk_stamp is None) -> no warning
+        rc_none, _, err_none = self._run_main(["qgis_remote.py", "-"], [inst_eq], ["qgis_code_remote_11"], None)
+        self.assertEqual(rc_none, qr.EXIT_OK)
+        self.assertEqual(err_none, "")
+
+    def test_list_plain_and_json_stale_reporting(self):
+        import qgis_code.client.qgis_remote as qr
+
+        instances = [
+            {"pid": 1, "pipe": "qgis_code_remote_1", "project_path": "a.qgz", "project_title": "A", "started": "", "code_stamp": 100.0},
+            {"pid": 2, "pipe": "qgis_code_remote_2", "project_path": "b.qgz", "project_title": "B", "started": "", "code_stamp": 105.0},
+            {"pid": 3, "pipe": "qgis_code_remote_3", "project_path": "c.qgz", "project_title": "C", "started": ""},
+        ]
+        live = ["qgis_code_remote_1", "qgis_code_remote_2", "qgis_code_remote_3"]
+
+        rc, out_tsv, err_tsv = self._run_main(["qgis_remote.py", "--list"], instances, live, 105.0)
+        self.assertEqual(rc, qr.EXIT_OK)
+        self.assertEqual(
+            out_tsv.splitlines(),
+            [
+                "1\tA\ta.qgz\tqgis_code_remote_1",
+                "2\tB\tb.qgz\tqgis_code_remote_2",
+                "3\tC\tc.qgz\tqgis_code_remote_3",
+            ],
+        )
+        self.assertEqual(err_tsv.splitlines(), [qr.STALE_CODE_WARNING])
+
+        rc_j, out_json, err_json = self._run_main(["qgis_remote.py", "--list", "--json"], instances, live, 105.0)
+        self.assertEqual(rc_j, qr.EXIT_OK)
+        parsed = json.loads(out_json)
+        self.assertEqual([e["stale"] for e in parsed], [True, False, False])
+        self.assertEqual(err_json.splitlines(), [qr.STALE_CODE_WARNING])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -195,6 +195,25 @@ class QgisRuntime:
             lyr.triggerRepaint()
         return len(layers)
 
+    def repoint_layer(self, name_or_id, path, provider=None):
+        """Point an existing layer at a new data source; restore the old source if invalid."""
+        lyr = self.resolve_layer(name_or_id)
+        old_source = lyr.source()
+        old_provider = lyr.providerType()
+        target_path = str(path)
+        target_provider = provider or old_provider
+        lyr.setDataSource(target_path, lyr.name(), target_provider)
+        if not lyr.isValid():
+            lyr.setDataSource(old_source, lyr.name(), old_provider)
+            raise RuntimeError(
+                f"Failed to repoint layer '{lyr.name()}' from '{old_source}' to '{target_path}'."
+            )
+        root = QgsProject.instance().layerTreeRoot()
+        node = root.findLayer(lyr.id()) if root is not None else None
+        visible = bool(node.isVisible()) if node is not None else False
+        print(f"Repointed '{lyr.name()}': {lyr.source()} valid={lyr.isValid()} visible={visible}")
+        return lyr
+
     def preview_layout(self, name=None, page=0, dpi=DEFAULT_LAYOUT_DPI, max_width=None):
         """Export a print layout page to a temporary PNG and return its path."""
         return _preview_layout(
@@ -461,6 +480,7 @@ class QgisRuntime:
             "summary": self.summary,
             "layout_info": self.layout_info,
             "reload_layers": self.reload_layers,
+            "repoint_layer": self.repoint_layer,
             "preview_canvas": self.preview_canvas,
             "preview_layout": self.preview_layout,
             "restore_snapshot": self.restore_snapshot,

@@ -33,6 +33,11 @@ PIPE_PREFIX = "qgis_code_remote"
 REGISTRY_DIR_NAME = "qgis_code_instances"
 MAX_REQUEST_BYTES = 1_000_000
 DEFAULT_TIMEOUT_SEC = 130
+STALE_CODE_TOLERANCE_SEC = 1.0
+STALE_CODE_WARNING = (
+    "WARNING: QGIS is running older QGIS_code code than the files on disk; "
+    "restart QGIS to load the update."
+)
 
 
 def socket_path(name, environ=None):
@@ -89,16 +94,49 @@ def read_instances(directory=None):
         pipe = data.get("pipe")
         if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(pipe, str) or not pipe:
             continue
-        records.append(
-            {
-                "pid": pid,
-                "pipe": pipe,
-                "project_path": str(data.get("project_path") or ""),
-                "project_title": str(data.get("project_title") or ""),
-                "started": str(data.get("started") or ""),
-            }
-        )
+        entry = {
+            "pid": pid,
+            "pipe": pipe,
+            "project_path": str(data.get("project_path") or ""),
+            "project_title": str(data.get("project_title") or ""),
+            "started": str(data.get("started") or ""),
+        }
+        raw_stamp = data.get("code_stamp")
+        if not isinstance(raw_stamp, bool) and isinstance(raw_stamp, (int, float)) and math.isfinite(raw_stamp):
+            entry["code_stamp"] = float(raw_stamp)
+        records.append(entry)
     return records
+
+
+def compute_code_stamp(plugin_dir=None):
+    """Return newest st_mtime (float) of *.py files in the plugin dir, or None if not a plugin dir."""
+    root = Path(__file__).resolve().parent.parent if plugin_dir is None else Path(plugin_dir)
+    if not ((root / "plugin.py").is_file() and (root / "metadata.txt").is_file()):
+        return None
+    newest = 0.0
+    skip_dirs = {"tests", "__pycache__"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            try:
+                mtime = os.stat(os.path.join(dirpath, name)).st_mtime
+            except OSError:
+                continue
+            if mtime > newest:
+                newest = float(mtime)
+    return newest
+
+
+def is_instance_stale(entry, disk_stamp):
+    """Return True if disk_stamp is more than 1.0 s newer than entry['code_stamp']."""
+    if disk_stamp is None or entry is None:
+        return False
+    code_stamp = entry.get("code_stamp")
+    if isinstance(code_stamp, bool) or not isinstance(code_stamp, (int, float)) or not math.isfinite(code_stamp):
+        return False
+    return float(disk_stamp) > float(code_stamp) + STALE_CODE_TOLERANCE_SEC
 
 
 def build_live_entries(instances, live_pipes):
@@ -491,6 +529,14 @@ def main():
 
     if args.list:
         entries = build_live_entries(read_instances(), list_pipes())
+        disk_stamp = compute_code_stamp()
+        warned = False
+        for entry in entries:
+            stale = is_instance_stale(entry, disk_stamp)
+            entry["stale"] = stale
+            if stale and not warned:
+                print(STALE_CODE_WARNING, file=sys.stderr)
+                warned = True
         if args.json:
             print(json.dumps(entries, ensure_ascii=False))
         else:
@@ -508,10 +554,16 @@ def main():
         print(f"Installed qgis-live skill to {dest}")
         return EXIT_OK
 
-    pipe_name, err_code, err_msg = select_pipe(args, os.environ, read_instances(), list_pipes())
+    instances = read_instances()
+    pipe_name, err_code, err_msg = select_pipe(args, os.environ, instances, list_pipes())
     if err_code != EXIT_OK:
         print(err_msg, file=sys.stderr)
         return err_code
+
+    disk_stamp = compute_code_stamp()
+    selected_entry = next((inst for inst in instances if inst.get("pipe") == pipe_name), None)
+    if is_instance_stale(selected_entry, disk_stamp):
+        print(STALE_CODE_WARNING, file=sys.stderr)
 
     if args.wait:
         try:

@@ -8,7 +8,13 @@ from qgis.PyQt.QtCore import QSettings, QSignalBlocker
 from qgis.PyQt.QtWidgets import QAction, QInputDialog, QLabel, QMessageBox
 
 from .core.constants import DEFAULT_TIMEOUT_SEC
-from .core.instances import list_pipes, prune_stale_instances, remove_instance, write_instance
+from .core.instances import (
+    compute_code_stamp,
+    list_pipes,
+    prune_stale_instances,
+    remove_instance,
+    write_instance,
+)
 from .core.knowledge import Knowledge, default_knowledge_dir
 from .core.processing_provider import QgisCodeProcessingProvider
 from .core.remote import PIPE_NAME, RemoteServer
@@ -40,6 +46,7 @@ class QgisCodePlugin:
         self.status_label = None
         self._project_signals_connected = False
         self._started_at = None
+        self._code_stamp = compute_code_stamp()
 
     def initGui(self):
         provider = QgisCodeProcessingProvider()
@@ -194,6 +201,7 @@ class QgisCodePlugin:
             project_path=proj.fileName() or "",
             project_title=proj.title() or "",
             started=self._started_at,
+            code_stamp=self._code_stamp,
         )
 
     def _connect_project_signals(self):

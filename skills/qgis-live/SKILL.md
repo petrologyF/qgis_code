@@ -78,6 +78,7 @@ No import needed; each run gets a fresh namespace and only `print` output return
 - Preview: `preview_canvas(width=None, height=None, max_width=None)`, `preview_layout(name=None, page=0, dpi=150, max_width=None)`; both return a PNG path.
 - Background: `run_async(alg_id, params, description=None)` returns a task id; `task_status(tid, consume=False)` returns `{id, state, text}`.
 - Project: `save_project_safe(path=None)` (prints "Saved <path>: N layers, M layouts" plus warnings), `restore_snapshot(path=None)` (returns `(ok, message)`).
+- Data source: `repoint_layer(name_or_id, path, provider=None)` swaps a layer's file, checks it is valid, restores the old source on failure, and prints one line with source, validity and visibility.
 - Style and layout: `style_categorized(layer, field, palette=None)`, `style_graduated(layer, field, classes=5, mode="quantile", ramp="Spectral")`, `export_layout(name, path, dpi=150)`.
 - CRS: `utm_epsg(lon, lat)` returns an EPSG int.
 - Memory: `remember(fact)`, `forget(text)`, `skill(name)`, `save_skill(name, description, body)`.
@@ -93,7 +94,7 @@ No import needed; each run gets a fresh namespace and only `print` output return
 - Print counts and a few rows, never whole attribute tables.
 - Ask the user before removing layers, overwriting data files, or saving the project.
 - Other programs may read a saved `.qgz`; write to the project only through this plugin, not while QGIS has it open.
-- After the plugin files are updated, QGIS keeps running the old code: ask the user to restart QGIS.
+- After the plugin files are updated, QGIS keeps running the old code: ask the user to restart QGIS. The client prints `WARNING: QGIS is running older QGIS_code code...` (and `"stale": true` in `--list --json`) when the files on disk are newer than the loaded code.
 - Pass long code as a file (`script.py` argument) rather than a here-string; write the file with the editor tool.
 - Save the project with `save_project_safe()`; never `iface.actionSaveProject()` (opens a modal dialog and hangs the run).
 - Do not use modal dialogs, blocking event loops, or `sys.exit()`.

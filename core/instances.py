@@ -1,5 +1,6 @@
 """Per-instance registry for running QGIS_code remote servers (pure Python, no QGIS import)."""
 import json
+import math
 import os
 import stat
 import tempfile
@@ -42,7 +43,28 @@ def list_pipes(prefix=PIPE_NAME, environ=None):
         return []
 
 
-def write_instance(pid, pipe, project_path="", project_title="", directory=None, started=None):
+def compute_code_stamp(plugin_dir=None):
+    """Return the newest st_mtime (float) of *.py files under the plugin directory."""
+    root = Path(__file__).resolve().parent.parent if plugin_dir is None else Path(plugin_dir)
+    if not root.is_dir():
+        return 0.0
+    newest = 0.0
+    skip_dirs = {"tests", "__pycache__"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            try:
+                mtime = os.stat(os.path.join(dirpath, name)).st_mtime
+            except OSError:
+                continue
+            if mtime > newest:
+                newest = float(mtime)
+    return newest
+
+
+def write_instance(pid, pipe, project_path="", project_title="", directory=None, started=None, code_stamp=None):
     """Atomically write <pid>.json for a running QGIS_code server. Return the file Path."""
     pid_int = int(pid)
     target_dir = registry_dir(directory)
@@ -55,6 +77,8 @@ def write_instance(pid, pipe, project_path="", project_title="", directory=None,
         "project_title": str(project_title or ""),
         "started": str(started) if started is not None else datetime.now(timezone.utc).isoformat(),
     }
+    if code_stamp is not None:
+        record["code_stamp"] = float(code_stamp)
     payload = json.dumps(record, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=f".{pid_int}_", suffix=".tmp", dir=str(target_dir))
     try:
@@ -96,15 +120,17 @@ def read_instances(directory=None):
         pipe = data.get("pipe")
         if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(pipe, str) or not pipe:
             continue
-        records.append(
-            {
-                "pid": pid,
-                "pipe": pipe,
-                "project_path": str(data.get("project_path") or ""),
-                "project_title": str(data.get("project_title") or ""),
-                "started": str(data.get("started") or ""),
-            }
-        )
+        entry = {
+            "pid": pid,
+            "pipe": pipe,
+            "project_path": str(data.get("project_path") or ""),
+            "project_title": str(data.get("project_title") or ""),
+            "started": str(data.get("started") or ""),
+        }
+        raw_stamp = data.get("code_stamp")
+        if not isinstance(raw_stamp, bool) and isinstance(raw_stamp, (int, float)) and math.isfinite(raw_stamp):
+            entry["code_stamp"] = float(raw_stamp)
+        records.append(entry)
     return records
 
 

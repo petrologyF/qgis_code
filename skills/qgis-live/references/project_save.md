@@ -41,3 +41,10 @@ print(err)  # 0 = NoError
 
   Or write the algorithm output directly to a `.tif` path.
 - After changes, tell the user the project is unsaved unless you saved it.
+
+## Renaming a layer's data file
+Windows cannot rename a file that an open layer uses.
+1. Copy the file to the new name (for a shapefile copy `.shp .shx .dbf .prj .cpg`; for a GeoPackage the single file).
+2. `repoint_layer(name, "<new path>")`; check the printed `valid=True`.
+3. `save_project_safe()` (ask the user first).
+4. Move the old file aside (do not delete it) once nothing refers to it.
