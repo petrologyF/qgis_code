@@ -69,6 +69,26 @@ class KnowledgeTest(unittest.TestCase):
             self.assertNotIn(b"\r\n", raw)
             raw.decode("utf-8")
 
+    def test_crlf_skill_non_ascii_and_oversized_fact_guard(self):
+        self.k.remember("Keep me")
+        with self.assertRaises(ValueError):
+            self.k.remember("x" * (MAX_MEMORY_CHARS + 10))
+        self.assertIn("Keep me", self.k.read_memory())
+
+        self.k.skills_dir.mkdir(parents=True, exist_ok=True)
+        (self.k.skills_dir / "crlf.md").write_bytes(b"description: desc\r\n\r\nline1\r\nline2\r\n")
+        self.assertEqual(self.k.load_skill("crlf"), "line1\nline2")
+
+        s1 = self.k.save_skill("露頭観察", "説明", "手順1\r\n手順2")
+        self.assertTrue(s1.startswith("skill-"))
+        self.assertEqual(self.k.load_skill("露頭観察"), "手順1\n手順2")
+
+        long_a = self.k.save_skill("a" * 65 + "1", "d1", "b1")
+        long_b = self.k.save_skill("a" * 65 + "2", "d2", "b2")
+        self.assertNotEqual(long_a, long_b)
+        self.assertEqual(self.k.load_skill("a" * 65 + "1"), "b1")
+        self.assertEqual(self.k.load_skill("a" * 65 + "2"), "b2")
+
 
 @unittest.skipUnless(HAS_QGIS, "QGIS Python bindings are not available")
 class QgisPersistenceTest(unittest.TestCase):
@@ -131,6 +151,63 @@ class QgisPersistenceTest(unittest.TestCase):
             persist_temporary_layers(project, set(), Path(tmp))
             self.assertEqual(layer.renderer().symbol().color().red(), 255)
             self.assertEqual(layer.renderer().symbol().color().green(), 0)
+
+    def test_case_insensitive_gpkg_table_collision_and_handle_closure(self):
+        from qgis_code.core.runtime import _gpkg_layer_names, persist_temporary_layers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = QgsProject()
+            a, b = self._memory_layer("Roads"), self._memory_layer("roads")
+            project.addMapLayers([a, b])
+            done = persist_temporary_layers(project, set(), Path(tmp))
+            self.assertEqual(len(done), 2)
+            self.assertNotEqual(a.source(), b.source())
+            gpkg = Path(tmp) / "unsaved_project_ai_layers.gpkg"
+            self.assertEqual(len(_gpkg_layer_names(gpkg)), 2)
+            # Release OGR layer references before TemporaryDirectory cleanup (verifies SQLite handle closed).
+            project.clear()
+
+    def test_persist_surfaces_errors_and_rolls_back_invalid_datasource(self):
+        from unittest.mock import patch
+        from qgis.core import QgsVectorFileWriter
+        from qgis_code.core.runtime import persist_temporary_layers
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            project = QgsProject()
+            layer = self._memory_layer("bad")
+            project.addMapLayer(layer)
+            orig_src = layer.source()
+            errors = []
+            with patch.object(
+                QgsVectorFileWriter,
+                "writeAsVectorFormatV3",
+                return_value=(QgsVectorFileWriter.ErrCreateLayer, "mock write error", "", ""),
+            ):
+                done = persist_temporary_layers(project, set(), Path(tmp), errors=errors)
+            self.assertEqual(done, [])
+            self.assertTrue(any("mock write error" in e for e in errors))
+            self.assertEqual(layer.source(), orig_src)
+            self.assertTrue(layer.isValid())
+
+    def test_unsaved_gpkg_migrates_next_to_saved_project(self):
+        from unittest.mock import MagicMock
+        from qgis_code.core.runtime import QgisRuntime, persist_temporary_layers
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            project = QgsProject.instance()
+            project.clear()
+            try:
+                rt = QgisRuntime(MagicMock(), layer_dir=Path(tmp) / "fallback")
+                layer = self._memory_layer("pts")
+                project.addMapLayer(layer)
+                persist_temporary_layers(project, set(), rt.layer_dir)
+                self.assertIn("unsaved_project_ai_layers.gpkg", layer.source())
+                qgz_path = Path(tmp) / "saved_proj.qgz"
+                self.assertTrue(project.write(str(qgz_path)))
+                self.assertIn("saved_proj_ai_layers.gpkg", layer.source())
+                self.assertTrue((Path(tmp) / "saved_proj_ai_layers.gpkg").is_file())
+            finally:
+                project.clear()
 
 
 if __name__ == "__main__":

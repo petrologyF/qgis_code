@@ -2,9 +2,12 @@
 import difflib
 import io
 import os
+import shutil
 import tempfile
+import time
 import traceback
-from contextlib import redirect_stdout
+import weakref
+from contextlib import closing, redirect_stdout
 
 import processing
 import qgis
@@ -13,6 +16,7 @@ from pathlib import Path
 
 from qgis.core import (
     QgsApplication,
+    QgsFields,
     QgsLayoutExporter,
     QgsProcessingAlgRunnerTask,
     QgsProcessingContext,
@@ -25,18 +29,26 @@ from qgis.core import (
 )
 from qgis.PyQt import QtCore, QtGui
 
-from .safety import enrich_traceback, preflight_check, scrub_secrets
+from .safety import classify_code_risk, enrich_traceback, preflight_check, scrub_secrets
 from .tasks import TaskTracker
-from .timeout import DEFAULT_TIMEOUT_SEC, Deadline, TimedProcessing
+from .timeout import DEFAULT_TIMEOUT_SEC, Deadline, ExecutionTimeout, TimedProcessing
 
 _MAX_OUTPUT_CHARS = 16_000
 _COUNTABLE_PROVIDERS = {"ogr", "memory", "delimitedtext", "spatialite", "virtual"}
+_TEMP_PREFIXES = ("qgis_code_preview_", "qgis_code_layout_", "qgis_code_snap_")
 
 
 def _cap_output(text):
     if len(text) <= _MAX_OUTPUT_CHARS:
         return text
-    return text[:_MAX_OUTPUT_CHARS] + f"\n... [truncated {len(text) - _MAX_OUTPUT_CHARS} chars]"
+    omitted = len(text) - _MAX_OUTPUT_CHARS
+    marker = f"\n... [truncated {omitted} chars] ...\n"
+    budget = _MAX_OUTPUT_CHARS - len(marker)
+    if budget <= 0:
+        return text[:_MAX_OUTPUT_CHARS]
+    head = budget // 2
+    tail = budget - head
+    return text[:head] + marker + text[-tail:]
 
 
 def _snapshot_layers(project):
@@ -44,7 +56,10 @@ def _snapshot_layers(project):
     for lid, lyr in project.mapLayers().items():
         prov = lyr.providerType() if hasattr(lyr, "providerType") else ""
         count = lyr.featureCount() if hasattr(lyr, "featureCount") and prov in _COUNTABLE_PROVIDERS else None
-        snap[lid] = (lyr.name(), count, lyr.crs().authid() if lyr.crs().isValid() else "")
+        renderer = lyr.renderer() if hasattr(lyr, "renderer") else None
+        renderer_dump = renderer.dump() if renderer is not None and hasattr(renderer, "dump") else ""
+        labels_on = lyr.labelsEnabled() if hasattr(lyr, "labelsEnabled") else False
+        snap[lid] = (lyr.name(), count, lyr.crs().authid() if lyr.crs().isValid() else "", renderer_dump, labels_on)
     return snap
 
 
@@ -84,6 +99,8 @@ def _describe_vector_fields(layer, max_fields):
 
 def _describe_extent(layer):
     e = layer.extent()
+    if e is None or e.isNull() or e.isEmpty():
+        return ""
     return f"extent={e.xMinimum():.7g},{e.yMinimum():.7g},{e.xMaximum():.7g},{e.yMaximum():.7g}"
 
 
@@ -96,7 +113,8 @@ def _describe_layer(node, max_fields):
     parts = [layer.name()]
     if isinstance(layer, QgsVectorLayer):
         parts.append(QgsWkbTypes.displayString(layer.wkbType()))
-        parts.append(f"n={layer.featureCount()}")
+        if layer.providerType() in _COUNTABLE_PROVIDERS:
+            parts.append(f"n={layer.featureCount()}")
         parts.append(_describe_vector_fields(layer, max_fields))
     else:
         parts.append(type(layer).__name__.replace("Qgs", "").replace("Layer", ""))
@@ -104,7 +122,9 @@ def _describe_layer(node, max_fields):
 
     is_web_tiles = layer.providerType() == "wms"  # covers the world, so its extent says nothing
     if not is_web_tiles:
-        parts.append(_describe_extent(layer))
+        ext = _describe_extent(layer)
+        if ext:
+            parts.append(ext)
     if not node.isVisible():
         parts.append("hidden")
     return " | ".join(parts)
@@ -121,13 +141,54 @@ def _gpkg_layer_names(path):
     if not Path(path).is_file():
         return set()
     try:
-        with sqlite3.connect(str(path)) as conn:
+        with closing(sqlite3.connect(str(path))) as conn:
             return {r[0] for r in conn.execute("SELECT table_name FROM gpkg_contents")}
     except sqlite3.Error:
         return set()
 
 
-def persist_temporary_layers(project, known_ids, fallback_dir):
+def _capture_layer_metadata(lyr):
+    expr_origin = getattr(getattr(QgsFields, "FieldOrigin", QgsFields), "Expression", None)
+    expr_fields = []
+    if expr_origin is not None and hasattr(lyr, "expressionField"):
+        fields = lyr.fields()
+        for idx in range(fields.count()):
+            if fields.fieldOrigin(idx) == expr_origin:
+                expr_fields.append((lyr.expressionField(idx), fields.field(idx)))
+    return {
+        "renderer": lyr.renderer().clone() if lyr.renderer() is not None else None,
+        "labeling": lyr.labeling().clone() if lyr.labeling() is not None else None,
+        "labels_on": lyr.labelsEnabled(),
+        "edit_form": lyr.editFormConfig(),
+        "joins": list(lyr.vectorJoins()),
+        "expr_fields": expr_fields,
+    }
+
+
+def _restore_layer_metadata(lyr, meta):
+    if meta["renderer"] is not None:
+        lyr.setRenderer(meta["renderer"])
+    if meta["labeling"] is not None:
+        lyr.setLabeling(meta["labeling"])
+        lyr.setLabelsEnabled(meta["labels_on"])
+    lyr.setEditFormConfig(meta["edit_form"])
+    for join in meta["joins"]:
+        lyr.addJoin(join)
+    for expr, fld in meta["expr_fields"]:
+        lyr.addExpressionField(expr, fld)
+
+
+def _unique_gpkg_table(gpkg, name):
+    existing_ci = {n.casefold() for n in _gpkg_layer_names(gpkg)}
+    table = base = _safe_name(name)
+    counter = 2
+    while table.casefold() in existing_ci:
+        table = f"{base}_{counter}"
+        counter += 1
+    return table
+
+
+def persist_temporary_layers(project, known_ids, fallback_dir, errors=None):
     """Write new in-memory vector layers to a GeoPackage and re-point them at it.
 
     Temporary (memory) layers vanish when the project closes. The GeoPackage sits next to the
@@ -146,12 +207,7 @@ def persist_temporary_layers(project, known_ids, fallback_dir):
         if lid in known_ids or not isinstance(lyr, QgsVectorLayer) or lyr.providerType() != "memory":
             continue
         gpkg.parent.mkdir(parents=True, exist_ok=True)
-        existing = _gpkg_layer_names(gpkg)
-        table = base = _safe_name(lyr.name())
-        counter = 2
-        while table in existing:
-            table = f"{base}_{counter}"
-            counter += 1
+        table = _unique_gpkg_table(gpkg, lyr.name())
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = "GPKG"
         options.layerName = table
@@ -161,22 +217,42 @@ def persist_temporary_layers(project, known_ids, fallback_dir):
         )
         result = QgsVectorFileWriter.writeAsVectorFormatV3(lyr, str(gpkg), project.transformContext(), options)
         if result[0] != QgsVectorFileWriter.NoError:
+            if errors is not None:
+                errors.append(f"{lyr.name()}: {result[1] or 'GeoPackage export failed'}")
             continue
-        renderer = lyr.renderer().clone() if lyr.renderer() is not None else None
-        labeling = lyr.labeling().clone() if lyr.labeling() is not None else None
-        labels_on = lyr.labelsEnabled()
+        meta = _capture_layer_metadata(lyr)
         name = lyr.name()
+        orig_source = lyr.source()
+        orig_provider = lyr.providerType()
         lyr.setDataSource(f"{gpkg}|layername={table}", name, "ogr")
         if not lyr.isValid():
+            lyr.setDataSource(orig_source, name, orig_provider)
+            if errors is not None:
+                errors.append(f"{name}: persisted GeoPackage layer failed to reload")
             continue
-        if renderer is not None:
-            lyr.setRenderer(renderer)
-        if labeling is not None:
-            lyr.setLabeling(labeling)
-            lyr.setLabelsEnabled(labels_on)
+        _restore_layer_metadata(lyr, meta)
         lyr.triggerRepaint()
         persisted.append((name, str(gpkg)))
     return persisted
+
+
+def cleanup_temp_files(max_age_sec=86400, temp_dir=None):
+    """Delete stale qgis_code_* temporary files older than ``max_age_sec``."""
+    base = Path(temp_dir or QgsProcessingUtils.tempFolder())
+    if not base.is_dir():
+        return 0
+    cutoff = time.time() - max_age_sec
+    removed = 0
+    for entry in base.iterdir():
+        if not entry.is_file() or not entry.name.startswith(_TEMP_PREFIXES):
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 class QgisRuntime:
@@ -187,15 +263,91 @@ class QgisRuntime:
         self.timeout = DEFAULT_TIMEOUT_SEC  # seconds; 0 disables
         self.tasks = TaskTracker()
         self._live_tasks = {}
+        self._temp_files = []
+        self._saving_migrated = False
+        cleanup_temp_files()
+        weak_self = weakref.ref(self)
+        QgsProject.instance().projectSaved.connect(lambda: (r := weak_self()) and r._on_project_saved())
+
+    def cleanup(self):
+        for path in self._temp_files:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self._temp_files.clear()
+
+    def _on_project_saved(self):
+        if self._saving_migrated:
+            return
+        project = QgsProject.instance()
+        project_file = project.fileName()
+        if not project_file:
+            return
+        target_gpkg = Path(project_file).with_name(f"{Path(project_file).stem}_ai_layers.gpkg")
+        temp_gpkgs = {
+            (Path(self.layer_dir) / "unsaved_project_ai_layers.gpkg").resolve(),
+            (Path(QgsProcessingUtils.tempFolder()) / "unsaved_project_ai_layers.gpkg").resolve(),
+        }
+        migrated = False
+        for lyr in list(project.mapLayers().values()):
+            if not isinstance(lyr, QgsVectorLayer) or lyr.providerType() != "ogr":
+                continue
+            src = lyr.source()
+            gpkg_part, _, rest = src.partition("|")
+            try:
+                src_path = Path(gpkg_part).resolve()
+            except OSError:
+                continue
+            if src_path not in temp_gpkgs or not src_path.is_file():
+                continue
+            target_gpkg.parent.mkdir(parents=True, exist_ok=True)
+            meta = _capture_layer_metadata(lyr)
+            name = lyr.name()
+            orig_source = src
+            table = None
+            for part in rest.split("|"):
+                if part.startswith("layername="):
+                    table = part[len("layername="):]
+                    break
+            if not target_gpkg.exists():
+                shutil.copy2(src_path, target_gpkg)
+                new_source = f"{target_gpkg}|layername={table}" if table else str(target_gpkg)
+                lyr.setDataSource(new_source, name, "ogr")
+            else:
+                table = _unique_gpkg_table(target_gpkg, name)
+                options = QgsVectorFileWriter.SaveVectorOptions()
+                options.driverName = "GPKG"
+                options.layerName = table
+                options.fileEncoding = "UTF-8"
+                options.actionOnExistingFile = QgsVectorFileWriter.CreateOrOverwriteLayer
+                res = QgsVectorFileWriter.writeAsVectorFormatV3(lyr, str(target_gpkg), project.transformContext(), options)
+                if res[0] != QgsVectorFileWriter.NoError:
+                    continue
+                lyr.setDataSource(f"{target_gpkg}|layername={table}", name, "ogr")
+            if not lyr.isValid():
+                lyr.setDataSource(orig_source, name, "ogr")
+                continue
+            _restore_layer_metadata(lyr, meta)
+            migrated = True
+        if migrated:
+            self._saving_migrated = True
+            try:
+                project.write()
+            finally:
+                self._saving_migrated = False
 
     def preview_canvas(self, width=800, height=600, max_width=None):
         """Save the current map canvas to a temporary PNG and return its path.
 
         ``max_width`` shrinks a wider image, which keeps it cheap for a model to read.
         """
-        canvas = self.iface.mapCanvas()
+        canvas = self._canvas()
+        if canvas is None:
+            raise RuntimeError("No map canvas is available.")
         fd, path = tempfile.mkstemp(prefix="qgis_code_preview_", suffix=".png", dir=QgsProcessingUtils.tempFolder())
         os.close(fd)
+        self._temp_files.append(path)
         canvas.saveAsImage(path)
         if max_width:
             _shrink_image(path, max_width)
@@ -221,10 +373,18 @@ class QgisRuntime:
             raise ValueError(f"Layout '{name}' not found. Available: {names}")
         fd, path = tempfile.mkstemp(prefix="qgis_code_layout_", suffix=".png", dir=QgsProcessingUtils.tempFolder())
         os.close(fd)
-        exporter = QgsLayoutExporter(layout)
-        img = exporter.renderPageToImage(page, dpi=dpi)
-        if img.isNull() or not img.save(path, "PNG"):
-            raise RuntimeError(f"Failed to render layout '{layout.name()}' page {page}.")
+        try:
+            exporter = QgsLayoutExporter(layout)
+            img = exporter.renderPageToImage(page, dpi=dpi)
+            if img.isNull() or not img.save(path, "PNG"):
+                raise RuntimeError(f"Failed to render layout '{layout.name()}' page {page}.")
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise
+        self._temp_files.append(path)
         return path
 
     def resolve_layer(self, name_or_id):
@@ -243,6 +403,9 @@ class QgisRuntime:
         ci = [l for l in project.mapLayers().values() if l.name().casefold() == lowered]
         if len(ci) == 1:
             return ci[0]
+        if len(ci) > 1:
+            ids = ", ".join(f"{l.name()} ({l.id()})" for l in ci)
+            raise ValueError(f"Ambiguous layer name '{name_or_id}'; pass ID instead: {ids}")
         names = [l.name() for l in project.mapLayers().values()]
         close = difflib.get_close_matches(name_or_id, names, n=3, cutoff=0.4)
         hint = f" Did you mean: {', '.join(close)}?" if close else ""
@@ -309,8 +472,10 @@ class QgisRuntime:
                 parts.append(f"{key}: added layer '{layer_obj.name()}'")
             else:
                 parts.append(f"{key}: {value!r}")
-        persisted = persist_temporary_layers(project, known, self.layer_dir)
+        errors = []
+        persisted = persist_temporary_layers(project, known, self.layer_dir, errors=errors)
         parts.extend(f"saved '{n}' -> {p}" for n, p in persisted)
+        parts.extend(f"warning: {e}" for e in errors)
         return chr(10).join(parts)
 
     def alg_info(self, alg_id):
@@ -340,7 +505,8 @@ class QgisRuntime:
     def take_snapshot(self):
         """Save a temporary .qgz snapshot of the project (without altering project fileName/dirty state)."""
         project = QgsProject.instance()
-        fd, path = tempfile.mkstemp(prefix="qgis_code_snap_", suffix=".qgz", dir=QgsProcessingUtils.tempFolder())
+        snap_dir = str(Path(project.fileName()).parent) if project.fileName() else QgsProcessingUtils.tempFolder()
+        fd, path = tempfile.mkstemp(prefix="qgis_code_snap_", suffix=".qgz", dir=snap_dir)
         os.close(fd)
         orig_name = project.fileName()
         orig_dirty = project.isDirty()
@@ -380,18 +546,19 @@ class QgisRuntime:
             return False, f"Pre-flight check failed: {preflight_err}"
 
         before = _snapshot_layers(project)
+        mutating = bool(classify_code_risk(code))
         buf = io.StringIO()
         deadline = Deadline(self.timeout)
         namespace = self._build_namespace(project, deadline)
         try:
             with redirect_stdout(buf), deadline:
                 exec(compile(code, "<qgis_code>", "exec"), namespace)  # nosec B102
-            changes = self._save_and_describe_changes(project, before)
+            changes = self._save_and_describe_changes(project, before, mutating=mutating)
             output = buf.getvalue().strip() or "(Executed with no stdout)"
             if changes:
                 output = output + "\n\n" + changes
             return True, _cap_output(scrub_secrets(output))
-        except Exception as exc:
+        except (ExecutionTimeout, Exception) as exc:
             printed = buf.getvalue().strip()
             error = enrich_traceback(traceback.format_exc(), exc, extra_modules=(qgis_core, QtCore))
             output = (printed + "\n" + error).strip() if printed else error
@@ -426,15 +593,20 @@ class QgisRuntime:
             })
         return namespace
 
-    def _save_and_describe_changes(self, project, before):
+    def _save_and_describe_changes(self, project, before, mutating=False):
         """Persist new temporary layers, refresh the map, and return a note on what changed."""
-        persisted = persist_temporary_layers(project, set(before), self.layer_dir)
+        errors = []
+        persisted = persist_temporary_layers(project, set(before), self.layer_dir, errors=errors)
         note = _format_diff(before, _snapshot_layers(project))
         if persisted:
             note += "\n[Saved temporary layers to GeoPackage] " + "; ".join(
                 f"{name} -> {path}" for name, path in persisted
             )
+        if errors:
+            note += "\n[Warning: layer persistence errors] " + "; ".join(errors)
         canvas = self._canvas()
-        if note and canvas is not None:
+        if (note or mutating) and canvas is not None:
             canvas.refresh()
+        if note or mutating:
+            project.setDirty(True)
         return note

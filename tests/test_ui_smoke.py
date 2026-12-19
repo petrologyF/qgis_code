@@ -101,6 +101,60 @@ class PluginSmokeTest(unittest.TestCase):
         finally:
             plugin.unload()
 
+    def test_failed_start_unchecks_action_and_clears_setting(self):
+        from qgis_code.plugin import REMOTE_SETTING, QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            from qgis.PyQt.QtWidgets import QMessageBox
+
+            with patch("qgis_code.plugin.RemoteServer") as mock_server_cls, patch.object(
+                QMessageBox, "warning", return_value=QMessageBox.StandardButton.Yes
+            ):
+                mock_server_cls.return_value.start.return_value = False
+                plugin.remote_action.setChecked(True)
+                plugin.set_external_control(True)
+                self.assertFalse(plugin.remote_action.isChecked())
+                self.assertFalse(QSettings().value(REMOTE_SETTING, False, type=bool))
+                self.assertIsNone(plugin.remote)
+        finally:
+            plugin.unload()
+
+    def test_set_external_control_twice_is_idempotent_and_stop_cancels_tasks(self):
+        from qgis_code.plugin import QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
+                mock_server_cls.return_value.start.return_value = True
+                plugin.set_external_control(True)
+                plugin.set_external_control(True)
+                self.assertEqual(mock_server_cls.call_count, 1)
+                tid = plugin.runtime.tasks.start("pending")
+                self.assertIn(tid, plugin.runtime.tasks.pending)
+                plugin.set_external_control(False)
+                self.assertEqual(plugin.runtime.tasks.pending, {})
+        finally:
+            plugin.unload()
+
+    def test_declining_warning_does_not_reenter_toggle(self):
+        from qgis.PyQt.QtWidgets import QMessageBox
+        from qgis_code.plugin import QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.No), patch.object(
+                plugin, "set_external_control"
+            ) as mock_set:
+                plugin.remote_action.setChecked(True)
+                mock_set.assert_not_called()
+                self.assertFalse(plugin.remote_action.isChecked())
+        finally:
+            plugin.unload()
+
 
 if __name__ == "__main__":
     unittest.main()

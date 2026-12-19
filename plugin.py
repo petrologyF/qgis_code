@@ -1,21 +1,25 @@
 """QGIS plugin entry point for QGIS_code."""
+import os
 from pathlib import Path
 
-from qgis.core import QgsApplication, QgsProcessingUtils
-from qgis.PyQt.QtCore import QSettings
+from qgis.core import QgsApplication, QgsProcessingUtils, QgsProject
+from qgis.PyQt.QtCore import QSettings, QSignalBlocker
 from qgis.PyQt.QtWidgets import QAction, QLabel, QMessageBox
 
 from .core.knowledge import Knowledge, default_knowledge_dir
 from .core.processing_provider import QgisCodeProcessingProvider
-from .core.remote import RemoteServer
+from .core.remote import PIPE_NAME, RemoteServer
 from .core.runtime import QgisRuntime
 
 REMOTE_SETTING = "qgis_code/external_control"
 
 
 def _latest_snapshot():
-    temp_dir = Path(QgsProcessingUtils.tempFolder())
-    snaps = list(temp_dir.glob("qgis_code_snap_*.qgz"))
+    dirs = [Path(QgsProcessingUtils.tempFolder())]
+    project_file = QgsProject.instance().fileName()
+    if project_file:
+        dirs.append(Path(project_file).parent)
+    snaps = [p for d in dirs if d.is_dir() for p in d.glob("qgis_code_snap_*.qgz")]
     if not snaps:
         return None
     return str(max(snaps, key=lambda p: p.stat().st_mtime))
@@ -81,33 +85,51 @@ class QgisCodePlugin:
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
-                self.remote_action.setChecked(False)
+                with QSignalBlocker(self.remote_action):
+                    self.remote_action.setChecked(False)
                 return
         self.set_external_control(enabled)
 
     def set_external_control(self, enabled):
-        QSettings().setValue(REMOTE_SETTING, enabled)
         if enabled:
-            self._start_remote()
+            started = self._start_remote()
+            QSettings().setValue(REMOTE_SETTING, started)
+            if not started and self.remote_action is not None:
+                with QSignalBlocker(self.remote_action):
+                    self.remote_action.setChecked(False)
         else:
+            QSettings().setValue(REMOTE_SETTING, False)
             self._stop_remote()
         self._update_status()
 
     def _start_remote(self):
-        self.runtime = self._create_runtime()
-        remote = RemoteServer(self.runtime)
-        if remote.start():
-            self.remote = remote
-            self.iface.messageBar().pushMessage("QGIS_code", "External control is on.")
-        else:
+        if self.remote is not None:
+            return True
+        if self.runtime is None:
+            self.runtime = self._create_runtime()
+        remote = RemoteServer(self.runtime, name=PIPE_NAME)
+        if not remote.start():
+            pid_name = f"{PIPE_NAME}_{os.getpid()}"
+            remote = RemoteServer(self.runtime, name=pid_name)
+            if not remote.start():
+                self.iface.messageBar().pushMessage(
+                    "QGIS_code", "External control could not start."
+                )
+                return False
             self.iface.messageBar().pushMessage(
-                "QGIS_code", "External control could not start. Is another QGIS window using it?"
+                "QGIS_code", f"External control is on (pipe: {pid_name})."
             )
+        else:
+            self.iface.messageBar().pushMessage("QGIS_code", "External control is on.")
+        self.remote = remote
+        return True
 
     def _stop_remote(self):
         if self.remote is not None:
             self.remote.stop()
             self.remote = None
+        if self.runtime is not None:
+            self.runtime.tasks.cancel_all()
 
     def _update_status(self):
         if self.status_label is not None:
@@ -115,6 +137,8 @@ class QgisCodePlugin:
 
     def unload(self):
         self._stop_remote()  # the setting is kept, so it comes back after a reload
+        if self.runtime is not None:
+            self.runtime.cleanup()
         if self.status_label is not None:
             bar = self.iface.statusBar()
             if bar is not None:

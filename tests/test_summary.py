@@ -80,6 +80,79 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(QImage(path).width(), 500)
         os.remove(path)
 
+    def test_style_change_refreshes_canvas_and_marks_dirty(self):
+        from qgis.PyQt.QtGui import QColor
+        from qgis_code.core.runtime import QgisRuntime
+
+        layer = QgsVectorLayer("Point?crs=EPSG:4326", "pts", "memory")
+        QgsProject.instance().addMapLayer(layer)
+        QgsProject.instance().setDirty(False)
+        iface = MagicMock()
+        ok, out = QgisRuntime(iface).execute(
+            "layer('pts').renderer().symbol().setColor(qgis.PyQt.QtGui.QColor(255, 0, 0))"
+        )
+        self.assertTrue(ok, out)
+        self.assertIn("modified: pts", out)
+        self.assertTrue(QgsProject.instance().isDirty())
+        iface.mapCanvas.return_value.refresh.assert_called()
+
+    def test_empty_extent_omitted_and_case_insensitive_ambiguity_raises(self):
+        from qgis_code.core.runtime import QgisRuntime
+
+        a = QgsVectorLayer("Point?crs=EPSG:4326", "Roads", "memory")
+        b = QgsVectorLayer("Point?crs=EPSG:4326", "roads", "memory")
+        QgsProject.instance().addMapLayers([a, b])
+        rt = QgisRuntime(None)
+        _, out = rt.execute("summary()")
+        self.assertNotIn("extent=", out)
+        self.assertNotIn("1.797693", out)
+        with self.assertRaises(ValueError):
+            rt.resolve_layer("ROADS")
+
+    def test_cap_output_preserves_head_and_tail(self):
+        from qgis_code.core.runtime import _MAX_OUTPUT_CHARS, _cap_output
+
+        text = "HEAD_" + ("a" * (_MAX_OUTPUT_CHARS + 500)) + "_TAIL"
+        capped = _cap_output(text)
+        self.assertLessEqual(len(capped), _MAX_OUTPUT_CHARS)
+        self.assertTrue(capped.startswith("HEAD_"))
+        self.assertTrue(capped.endswith("_TAIL"))
+        self.assertIn("truncated", capped)
+
+    def test_preview_canvas_none_iface_and_cleanup_temp_files(self):
+        import tempfile
+        import time
+        from qgis_code.core.runtime import QgisRuntime, cleanup_temp_files
+
+        with self.assertRaises(RuntimeError):
+            QgisRuntime(None).preview_canvas()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "qgis_code_preview_old.png"
+            stale.write_bytes(b"png")
+            old_t = time.time() - 7200
+            os.utime(stale, (old_t, old_t))
+            fresh = Path(tmp) / "qgis_code_preview_new.png"
+            fresh.write_bytes(b"png")
+            self.assertEqual(cleanup_temp_files(max_age_sec=3600, temp_dir=tmp), 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists())
+
+    def test_take_snapshot_uses_project_dir_when_saved(self):
+        import tempfile
+        from qgis_code.core.runtime import QgisRuntime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            qgz = Path(tmp) / "proj.qgz"
+            QgsProject.instance().setFileName(str(qgz))
+            snap = QgisRuntime(None).take_snapshot()
+            try:
+                self.assertIsNotNone(snap)
+                self.assertEqual(Path(snap).parent.resolve(), Path(tmp).resolve())
+            finally:
+                if snap and os.path.exists(snap):
+                    os.remove(snap)
+
 
 if __name__ == "__main__":
     unittest.main()

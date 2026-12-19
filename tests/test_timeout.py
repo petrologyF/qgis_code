@@ -22,12 +22,17 @@ class FakeProcessing:
         self.delay = delay
         self.kwargs = None
 
-    def run(self, alg, params, **kwargs):
+    def run(self, alg, params, *args, **kwargs):
         self.kwargs = kwargs
+        self.args = args
         time.sleep(self.delay)
-        if kwargs["feedback"].cancelled:
+        fb = args[1] if len(args) >= 2 else kwargs["feedback"]
+        if fb.cancelled:
             raise RuntimeError("cancelled")
         return {"alg": alg}
+
+    def runAndLoadResults(self, alg, params, *args, **kwargs):
+        return self.run(alg, params, *args, **kwargs)
 
     other = "passthrough"
 
@@ -66,6 +71,36 @@ class TestDeadline(unittest.TestCase):
             tp = TimedProcessing(proc, dl, FakeFeedback)
             self.assertEqual(tp.run("a", {}), {"alg": "a"})
             self.assertEqual(tp.other, "passthrough")
+
+    def test_execution_timeout_not_caught_by_except_exception_and_finally_runs(self):
+        ran_finally = []
+        with self.assertRaises(ExecutionTimeout):
+            with Deadline(0.15):
+                try:
+                    exec(compile("while True:\n    pass\n", "<gen>", "exec"), {})
+                except Exception:
+                    self.fail("ExecutionTimeout must not be caught by except Exception")
+                finally:
+                    ran_finally.append(True)
+                    ran_finally.append(True)
+        self.assertEqual(len(ran_finally), 2)
+
+    def test_callback_not_called_after_exit(self):
+        fb = FakeFeedback()
+        with Deadline(0.5) as dl:
+            dl.on_expire(fb.cancel)
+        time.sleep(0.05)
+        self.assertFalse(fb.cancelled)
+
+    def test_timed_processing_handles_none_feedback_positional_and_run_and_load(self):
+        proc = FakeProcessing()
+        with Deadline(5) as dl:
+            tp = TimedProcessing(proc, dl, FakeFeedback)
+            tp.run("a", {}, feedback=None)
+            self.assertIsInstance(proc.kwargs["feedback"], FakeFeedback)
+            tp.run("a", {}, "ctx", None)
+            self.assertIsInstance(proc.args[1], FakeFeedback)
+            self.assertEqual(tp.runAndLoadResults("b", {}), {"alg": "b"})
 
 
 if __name__ == "__main__":

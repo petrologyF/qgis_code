@@ -77,6 +77,32 @@ class AlgorithmTest(unittest.TestCase):
         res = self.processing.run("qgis_code:prepare_metric_layer", {"INPUT": layer, "OUTPUT": "memory:"})
         self.assertEqual(res["CRS"], "EPSG:3857")
 
+    def test_prepare_metric_layer_converts_feet_crs_and_rejects_empty_auto_utm(self):
+        from qgis.core import QgsProcessingException
+
+        feet_layer = _polygon_layer(
+            ["POLYGON((6000000 2000000, 6000100 2000000, 6000100 2000100, 6000000 2000100, 6000000 2000000))"],
+            crs="EPSG:2227",
+        )
+        res = self.processing.run("qgis_code:prepare_metric_layer", {"INPUT": feet_layer, "OUTPUT": "memory:"})
+        self.assertNotEqual(res["CRS"], "EPSG:2227")
+        self.assertTrue(res["OUTPUT"].crs().authid().startswith("EPSG:326"))
+
+        empty_layer = _polygon_layer([], crs="EPSG:4326")
+        with self.assertRaises(QgsProcessingException):
+            self.processing.run("qgis_code:prepare_metric_layer", {"INPUT": empty_layer, "OUTPUT": "memory:"})
+
+    def test_validate_layer_canceled_sets_ok_false(self):
+        from qgis.core import QgsProcessingFeedback
+
+        layer = _polygon_layer(["POLYGON((139 35, 139 36, 140 36, 140 35, 139 35))"])
+        fb = QgsProcessingFeedback()
+        fb.cancel()
+        res = self.processing.run("qgis_code:validate_layer", {"INPUT": layer}, feedback=fb)
+        report = json.loads(res["REPORT"])
+        self.assertTrue(report["canceled"])
+        self.assertFalse(report["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

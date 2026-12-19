@@ -160,11 +160,13 @@ class ValidateLayerAlgorithm(QgsProcessingAlgorithm):
         if source is None:
             raise QgsProcessingException("Input layer could not be read.")
         crs = source.sourceCrs()
-        total = source.featureCount() or 0
+        total = max(0, source.featureCount())
         null_geom = empty_geom = invalid = 0
+        canceled = False
         samples = []
         for i, feat in enumerate(source.getFeatures(QgsFeatureRequest(), _SKIP_VALIDITY)):
             if feedback.isCanceled():
+                canceled = True
                 break
             if total:
                 feedback.setProgress(100.0 * i / total)
@@ -194,6 +196,8 @@ class ValidateLayerAlgorithm(QgsProcessingAlgorithm):
             problems.append(
                 f"{invalid} features have invalid geometry: fix with qgis_code:prepare_metric_layer (FIX_GEOMETRIES)."
             )
+        if canceled:
+            problems.append("Validation was canceled before completing.")
         report = {
             "feature_count": total,
             "geometry": QgsWkbTypes.displayString(source.wkbType()),
@@ -203,6 +207,7 @@ class ValidateLayerAlgorithm(QgsProcessingAlgorithm):
             "empty_geometry": empty_geom,
             "invalid_geometry": invalid,
             "invalid_samples": samples,
+            "canceled": canceled,
             "ok": not problems,
             "problems": problems,
         }
@@ -239,22 +244,30 @@ class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
             raise QgsProcessingException("Input layer has no valid CRS; assign one first.")
         target = self.parameterAsCrs(parameters, "TARGET_CRS", context)
         if not target.isValid():
-            if src_crs.isGeographic():
+            if src_crs.isGeographic() or src_crs.mapUnits() != QgsUnitTypes.DistanceMeters:
+                extent = source.sourceExtent()
+                if extent is None or extent.isNull() or extent.isEmpty():
+                    raise QgsProcessingException(
+                        "Cannot determine auto UTM CRS for an empty layer; specify TARGET_CRS."
+                    )
                 wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
                 to_wgs = QgsCoordinateTransform(src_crs, wgs84, context.transformContext())
-                center = to_wgs.transform(source.sourceExtent().center())
-                target = QgsCoordinateReferenceSystem(f"EPSG:{utm_epsg(center.x(), center.y())}")
+                center = to_wgs.transform(extent.center())
+                lon = 180.0 if center.x() == 180.0 else ((center.x() + 180.0) % 360.0) - 180.0
+                lat = max(-90.0, min(90.0, center.y()))
+                target = QgsCoordinateReferenceSystem(f"EPSG:{utm_epsg(lon, lat)}")
             else:
-                target = src_crs  # already projected
+                target = src_crs  # already metric
         fix = self.parameterAsBool(parameters, "FIX_GEOMETRIES", context)
+        out_wkb = QgsWkbTypes.multiType(source.wkbType()) if fix else source.wkbType()
         sink, dest_id = self.parameterAsSink(
-            parameters, "OUTPUT", context, source.fields(), source.wkbType(), target
+            parameters, "OUTPUT", context, source.fields(), out_wkb, target
         )
         if sink is None:
             raise QgsProcessingException("Could not create the output layer.")
         xform = QgsCoordinateTransform(src_crs, target, context.transformContext())
         needs_transform = src_crs != target
-        total = source.featureCount() or 0
+        total = max(0, source.featureCount())
         for i, feat in enumerate(source.getFeatures(QgsFeatureRequest(), _SKIP_VALIDITY)):
             if feedback.isCanceled():
                 break
@@ -263,13 +276,16 @@ class PrepareMetricLayerAlgorithm(QgsProcessingAlgorithm):
             geom = feat.geometry()
             if geom is not None and not geom.isNull():
                 if needs_transform:
-                    geom.transform(xform)
+                    res = geom.transform(xform)
+                    if res != 0:
+                        raise QgsProcessingException(f"Failed to transform feature {feat.id()}.")
                 if fix and not geom.isEmpty() and not geom.isGeosValid():
                     fixed = geom.makeValid()
                     if fixed is not None and not fixed.isNull():
                         geom = fixed
                 feat.setGeometry(geom)
-            sink.addFeature(feat, QgsFeatureSink.FastInsert)
+            if not sink.addFeature(feat, QgsFeatureSink.FastInsert):
+                raise QgsProcessingException(f"Failed to write feature {feat.id()} to output.")
         return {"OUTPUT": dest_id, "CRS": target.authid()}
 
 

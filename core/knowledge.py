@@ -6,7 +6,10 @@ and model changes::
     <base>/memory.md          durable facts and user preferences (one "- " bullet each)
     <base>/skills/<name>.md   reusable procedures: "description: ..." line, blank line, body
 """
+import hashlib
+import os
 import re
+import tempfile
 from pathlib import Path
 
 MAX_MEMORY_CHARS = 8_000
@@ -21,10 +24,32 @@ def default_knowledge_dir():
 
 
 def _slug(name):
-    slug = _NAME_RE.sub("-", str(name).strip().lower()).strip("-")
+    raw = str(name).strip()
+    slug = _NAME_RE.sub("-", raw.lower()).strip("-")
     if not slug:
-        raise ValueError("Skill name must contain letters or digits.")
-    return slug[:60]
+        if not raw:
+            raise ValueError("Skill name must not be empty.")
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        return f"skill-{digest}"
+    if len(slug) > 60:
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{slug[:51]}-{digest}"
+    return slug
+
+
+def _atomic_write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _one_line(text):
@@ -52,6 +77,8 @@ class Knowledge:
         fact = _one_line(fact)
         if not fact:
             raise ValueError("Nothing to remember.")
+        if len(f"- {fact}") > MAX_MEMORY_CHARS:
+            raise ValueError(f"Fact exceeds {MAX_MEMORY_CHARS} characters.")
         facts = self._facts()
         if fact in facts:
             return ""
@@ -74,24 +101,22 @@ class Knowledge:
         # Keep the newest facts when the file outgrows the budget sent with every prompt.
         while facts and len("\n".join(f"- {f}" for f in facts)) > MAX_MEMORY_CHARS:
             facts.pop(0)
-        self.base.mkdir(parents=True, exist_ok=True)
-        self.memory_path.write_text("".join(f"- {f}\n" for f in facts), encoding="utf-8", newline="\n")
+        _atomic_write_text(self.memory_path, "".join(f"- {f}\n" for f in facts))
 
     # ---- skills -------------------------------------------------------
     def save_skill(self, name, description, body):
         slug = _slug(name)
-        body = str(body).strip()
+        body = str(body).replace("\r\n", "\n").strip()
         if not body:
             raise ValueError("Skill body is empty.")
         if len(body) > MAX_SKILL_CHARS:
             raise ValueError(f"Skill body exceeds {MAX_SKILL_CHARS} characters.")
-        self.skills_dir.mkdir(parents=True, exist_ok=True)
         text = f"description: {_one_line(description)}\n\n{body}\n"
-        (self.skills_dir / f"{slug}.md").write_text(text, encoding="utf-8", newline="\n")
+        _atomic_write_text(self.skills_dir / f"{slug}.md", text)
         return slug
 
     def _split(self, path):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         head, _, body = text.partition("\n\n")
         desc = head[len("description:"):].strip() if head.startswith("description:") else ""
         return desc, (body if desc or head.startswith("description:") else text).strip()

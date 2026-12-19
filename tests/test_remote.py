@@ -99,6 +99,47 @@ class RemoteServerTest(unittest.TestCase):
         other = RemoteServer(self.runtime, name=self.name)
         self.assertFalse(other.start())
 
+    def test_oversized_request_rejected_before_pipe(self):
+        from qgis_code.client.qgis_remote import MAX_REQUEST_BYTES, send
+
+        with self.assertRaises(ValueError):
+            send(self.name, "x" * (MAX_REQUEST_BYTES + 100))
+
+    def test_edit_buffer_warning_emitted_on_risky_code(self):
+        self.runtime.open_edit_layers.return_value = ["roads"]
+        self.assertTrue(self.server.start())
+        code, out, _ = self.run_client("project.removeAllMapLayers()\n")
+        self.assertEqual(code, 0)
+        self.assertIn("unsaved edit buffer on roads", out)
+        self.runtime.take_snapshot.assert_not_called()
+
+    def test_stop_detaches_active_sockets_and_timeout_returns_distinct_exit(self):
+        import qgis_code.client.qgis_remote as qr
+
+        self.assertTrue(self.server.start())
+        self.server.stop()
+        self.assertEqual(len(self.server._sockets), 0)
+
+        with unittest.mock.patch.object(qr, "send", side_effect=TimeoutError("timed out")):
+            with unittest.mock.patch.object(sys, "argv", ["qgis_remote.py", "-"]), unittest.mock.patch.object(
+                qr, "read_code", return_value="print(1)"
+            ):
+                self.assertEqual(qr.main(), qr.EXIT_TIMEOUT)
+
+    def test_write_all_handles_partial_writes(self):
+        from qgis_code.client.qgis_remote import _write_all
+
+        chunks = []
+
+        class PartialPipe:
+            def write(self, data):
+                n = min(3, len(data))
+                chunks.append(bytes(data[:n]))
+                return n
+
+        _write_all(PartialPipe(), b"abcdefghij")
+        self.assertEqual(b"".join(chunks), b"abcdefghij")
+
 
 if __name__ == "__main__":
     unittest.main()

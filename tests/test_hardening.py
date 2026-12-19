@@ -51,6 +51,13 @@ class ScrubTest(unittest.TestCase):
         self.assertIn("&z=1", cleaned)
         self.assertIn("dbname=d", cleaned)
 
+    def test_colon_and_escaped_quote_secrets_are_redacted(self):
+        raw = r"""{"api_key": "sk_test_secret", 'token': 'a\'b\'c', password='x\'y'}"""
+        cleaned = scrub_secrets(raw)
+        for secret in ("sk_test_secret", r"a\'b\'c", r"x\'y"):
+            self.assertNotIn(secret, cleaned)
+        self.assertEqual(cleaned.count("[REDACTED]"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
