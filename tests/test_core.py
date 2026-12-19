@@ -8,8 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from qgis_code.core.safety import (  # noqa: E402
     check_hidden_chars,
     classify_code_risk,
+    classify_mutation_risk,
+    classify_security_risk,
     enrich_traceback,
     preflight_check,
+    preflight_warnings,
     scrub_secrets,
 )
 
@@ -76,6 +79,71 @@ class TestSafetyAndPreflight(unittest.TestCase):
         self.assertEqual(classify_code_risk("import os\nprint(os.path.join('a', 'b'))"), "")
         self.assertEqual(classify_code_risk("from os import path\nprint(path.exists('a'))"), "")
         self.assertEqual(classify_code_risk("from os.path import join\njoin('a', 'b')"), "")
+        self.assertEqual(classify_code_risk("import io\nio.open('a.txt', 'r').read()"), "")
+        self.assertEqual(classify_code_risk("Path('a.txt').open().read()"), "")
+
+    def test_preflight_allows_mapLayersByName_when_layer_added(self):
+        for code in (
+            "project.addMapLayer(lyr)\nproject.mapLayersByName('new_lyr')[0]",
+            "processing.run('native:buffer', {})\nproject.mapLayersByName('Buffered')[0]",
+            "processing.runAndLoadResults('native:buffer', {})\nproject.mapLayersByName('Buffered')[0]",
+            "v = QgsVectorLayer('Point', 'tmp', 'memory')\nproject.addMapLayer(v)\nproject.mapLayersByName('tmp')[0]",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(preflight_check(code, known_layers=["roads"]), "")
+                self.assertTrue(preflight_warnings(code, known_layers=["roads"]))
+
+        # Still catches QgsSpatialIndex([...]) even when addMapLayer is present.
+        err = preflight_check("project.addMapLayer(lyr)\nQgsSpatialIndex([feat])", known_layers=["roads"])
+        self.assertIn("QgsSpatialIndex", err)
+
+    def test_security_vs_mutation_risk_separation(self):
+        # Plain layer styling & native processing are mutation risks, NOT security risks.
+        for code in (
+            "layer.setRenderer(renderer)",
+            "layer.setLabeling(labeling)",
+            "layer.setSubsetString('id > 0')",
+            "project.addMapLayer(lyr)",
+            "project.addMapLayers([lyr])",
+            "layout.removeLayoutItem(item)",
+            "project.write('out.qgz')",
+            "project.setFileName('out.qgz')",
+            "layer.deleteFeature(1)",
+            "layer.startEditing()",
+            "processing.run('native:buffer', {'INPUT': 'a'})",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(classify_security_risk(code), "")
+                self.assertTrue(classify_mutation_risk(code))
+                self.assertTrue(classify_code_risk(code))
+
+    def test_classify_code_risk_bypasses_fixed(self):
+        security_bypasses = (
+            "import os\nf = os.system\nf('dir')",
+            "from os import *\nsystem('dir')",
+            "builtins.eval('1+1')",
+            "import builtins\nbuiltins.exec('x=1')",
+            "import runpy",
+            "import os\nos.execvp('cmd', ['cmd'])",
+            "import os\nos.spawnl(0, 'cmd')",
+            "import os\nos.fork()",
+            "import os\nos.kill(1, 9)",
+            "import io\nio.open('out.txt', 'w')",
+            "Path('out.txt').open('w')",
+            "open('out.txt', mode_var)",
+            "open('out.txt', mode=mode_var)",
+            "import os as o\ndef f():\n    import math as o\no.system('dir')",
+        )
+        for code in security_bypasses:
+            with self.subTest(code=code):
+                self.assertTrue(classify_security_risk(code), f"Expected security risk for: {code}")
+                self.assertTrue(classify_code_risk(code), f"Expected code risk for: {code}")
+
+        # Dotted qgis.processing.run
+        dotted_proc = "import qgis\nqgis.processing.run('native:buffer', {})"
+        self.assertEqual(classify_security_risk(dotted_proc), "")
+        self.assertTrue(classify_mutation_risk(dotted_proc))
+        self.assertTrue(classify_code_risk(dotted_proc))
 
 
 if __name__ == "__main__":

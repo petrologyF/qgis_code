@@ -11,28 +11,67 @@ _MUTATING_ATTRS = {
     "removeMapLayer",
     "removeMapLayers",
     "removeAllMapLayers",
+    "addMapLayer",
+    "addMapLayers",
     "deleteFeatures",
     "deleteFeature",
     "truncate",
     "startEditing",
     "commitChanges",
+    "rollBack",
     "changeAttributeValue",
     "changeAttributeValues",
     "changeGeometry",
     "addFeature",
     "addFeatures",
+    "addAttribute",
+    "addAttributes",
+    "deleteAttribute",
+    "deleteAttributes",
+    "setRenderer",
+    "setLabeling",
+    "setLabelsEnabled",
+    "setSubsetString",
+    "setFileName",
+    "setCrs",
+    "setDataSource",
+    "setName",
     "write",
     "clear",
     "removeLayer",
     "removeLayout",
+    "removeLayoutItem",
 }
 
 _FILE_MUTATING_FUNCS = {"remove", "unlink", "rmdir", "rmtree", "rename", "replace", "makedirs", "write_text", "write_bytes"}
 _EXEC_OR_SYS_CALLS = {"system", "startfile", "popen", "Popen", "run", "call", "check_output", "check_call"}
+_OS_DANGEROUS_PREFIXES = ("exec", "spawn", "posix_spawn")
+_OS_DANGEROUS_NAMES = _EXEC_OR_SYS_CALLS | _FILE_MUTATING_FUNCS | {
+    "fork",
+    "forkpty",
+    "kill",
+    "killpg",
+    "fdopen",
+    "truncate",
+    "chmod",
+    "chown",
+    "symlink",
+    "link",
+}
 _DANGEROUS_BUILTINS = {"eval", "exec", "compile", "__import__", "getattr", "setattr", "delattr"}
 _NETWORK_MODULES = {"urllib", "requests", "http", "socket", "ftplib", "smtplib", "webbrowser", "xmlrpc"}
 # Modules whose mere import warrants confirmation (process control, native code, deserialisation).
-_RISKY_MODULES = {"subprocess", "shutil", "ctypes", "importlib", "multiprocessing", "pickle", "marshal"} | _NETWORK_MODULES
+_RISKY_MODULES = {
+    "subprocess",
+    "shutil",
+    "ctypes",
+    "importlib",
+    "multiprocessing",
+    "pickle",
+    "marshal",
+    "runpy",
+    "builtins",
+} | _NETWORK_MODULES
 # Qt and QGIS classes that start processes or use the network.
 _RISKY_NAMES = ("QProcess", "QtNetwork", "QgsNetwork", "QgsBlockingNetworkRequest", "QgsFileDownloader", "QDesktopServices")
 # Helpers that change what later sessions are told, or run Processing in the background.
@@ -61,6 +100,95 @@ def check_hidden_chars(code):
     return ""
 
 
+def _collect_aliases(tree):
+    """Collect module and function import aliases across all scopes without overwriting."""
+    module_aliases = {}  # local name -> set of module/symbol names
+    imported_funcs = {}  # local name -> set of (top_module, original_name)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                target = alias.name if alias.asname else alias.name.split(".")[0]
+                module_aliases.setdefault(local, set()).add(target)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            top = node.module.split(".")[0]
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name != "*":
+                    module_aliases.setdefault(local, set()).add(f"{node.module}.{alias.name}")
+                if top in ("os", "subprocess", "builtins", "runpy"):
+                    imported_funcs.setdefault(local, set()).add((top, alias.name))
+    return module_aliases, imported_funcs
+
+
+def _resolve_dotted_names(node, module_aliases):
+    """Return a set of possible dotted names for a Name or Attribute expression."""
+    if isinstance(node, ast.Name):
+        return module_aliases.get(node.id, {node.id})
+    if isinstance(node, ast.Attribute):
+        bases = _resolve_dotted_names(node.value, module_aliases)
+        return {f"{base}.{node.attr}" for base in bases} if bases else set()
+    return set()
+
+
+def _adds_layers(tree, module_aliases):
+    """Return True if the AST contains calls that add layers or run Processing."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in {"QgsVectorLayer", "QgsRasterLayer", "run_async"}:
+            return True
+        if isinstance(func, ast.Attribute):
+            if func.attr in {"addMapLayer", "addMapLayers", "runAndLoadResults", "QgsVectorLayer", "QgsRasterLayer"}:
+                return True
+            if func.attr == "run":
+                owners = _resolve_dotted_names(func.value, module_aliases)
+                if any(o == "processing" or o.endswith(".processing") for o in owners):
+                    return True
+    return False
+
+
+def _missing_layer_messages(tree, layer_names, module_aliases):
+    """Return (errors, warnings) for mapLayersByName() calls referencing unknown layers."""
+    if not layer_names:
+        return [], []
+    adds = _adds_layers(tree, module_aliases)
+    errors = []
+    warnings = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "mapLayersByName"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            target = node.args[0].value
+            if target not in layer_names:
+                matches = difflib.get_close_matches(target, layer_names, n=3, cutoff=0.5)
+                hint = f" Closest layers: {', '.join(matches)}" if matches else ""
+                msg = f"Layer '{target}' not found in current project.{hint}"
+                if adds:
+                    warnings.append(msg)
+                else:
+                    errors.append(msg)
+    return errors, warnings
+
+
+def preflight_warnings(code, known_layers=()):
+    """Return non-fatal preflight warnings (e.g. mapLayersByName for layers added in the same script)."""
+    try:
+        tree = ast.parse(code, "<qgis_code>", "exec")
+    except SyntaxError:
+        return []
+    module_aliases, _ = _collect_aliases(tree)
+    layer_names = [name for name in known_layers if name]
+    _, warnings = _missing_layer_messages(tree, layer_names, module_aliases)
+    return warnings
+
+
 def preflight_check(code, known_layers=()):
     """Run static compile + AST checks for common PyQGIS traps before execution."""
     hidden_err = check_hidden_chars(code)
@@ -71,23 +199,13 @@ def preflight_check(code, known_layers=()):
     except SyntaxError as exc:
         return f"SyntaxError at line {exc.lineno}: {exc.msg}"
 
+    module_aliases, _ = _collect_aliases(tree)
     layer_names = [name for name in known_layers if name]
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "mapLayersByName"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-            and layer_names
-        ):
-            target = node.args[0].value
-            if target not in layer_names:
-                matches = difflib.get_close_matches(target, layer_names, n=3, cutoff=0.5)
-                hint = f" Closest layers: {', '.join(matches)}" if matches else ""
-                return f"Layer '{target}' not found in current project.{hint}"
+    errors, _ = _missing_layer_messages(tree, layer_names, module_aliases)
+    if errors:
+        return errors[0]
 
+    for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -103,35 +221,145 @@ def _is_risky_name(name):
     return any(part.startswith(_RISKY_NAMES) for part in name.split("."))
 
 
-def _qt_or_qgis_risk(node, module_aliases):
-    """Return why a node has side effects specific to QGIS, or ""."""
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        names = [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]
-        found = next((n for n in names if _is_risky_name(n)), "")
-        return f"Imports {found}" if found else ""
-    if not isinstance(node, ast.Call):
+def _is_os_dangerous_attr(attr):
+    return attr in _OS_DANGEROUS_NAMES or attr.startswith(_OS_DANGEROUS_PREFIXES)
+
+
+def _open_mode_is_risky(node, owners):
+    """Return a reason string if an open() call writes or uses a dynamic mode, else ''."""
+    is_builtin_or_io = isinstance(node.func, ast.Name) or any(o == "io" for o in owners)
+    mode_idx = 1 if is_builtin_or_io else 0
+    mode_node = node.args[mode_idx] if len(node.args) > mode_idx else None
+    if mode_node is None:
+        for kw in node.keywords:
+            if kw.arg == "mode":
+                mode_node = kw.value
+                break
+    if mode_node is None:
         return ""
-    func = node.func
-    if isinstance(func, ast.Name):
-        if func.id in _SIDE_EFFECT_HELPERS or _is_risky_name(func.id):
-            return f"Calls {func.id}()"
+    if isinstance(mode_node, ast.Constant):
+        mode = str(mode_node.value)
+        if any(m in mode for m in ("w", "a", "x", "+")):
+            return "Writes file via open()"
         return ""
-    if not isinstance(func, ast.Attribute):
+    return "Opens file with dynamic mode via open()"
+
+
+def _classify_security_risk_tree(tree, module_aliases=None, imported_funcs=None):
+    """Return list of security risk reasons (OS, subprocess, network, file deletion/write, dynamic exec)."""
+    if module_aliases is None or imported_funcs is None:
+        module_aliases, imported_funcs = _collect_aliases(tree)
+    reasons = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in _RISKY_MODULES:
+                    reasons.append(f"Imports {alias.name}")
+                if _is_risky_name(alias.name):
+                    reasons.append(f"Imports {alias.name}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split(".")[0]
+            if top in _RISKY_MODULES:
+                reasons.append(f"Imports from {node.module}")
+            if _is_risky_name(node.module):
+                reasons.append(f"Imports {node.module}")
+            for alias in node.names:
+                if _is_risky_name(alias.name):
+                    reasons.append(f"Imports {alias.name}")
+                if alias.name == "*" and top in ({"os"} | _RISKY_MODULES):
+                    reasons.append(f"Wildcard import from {node.module}")
+                if top == "os" and node.module == "os" and _is_os_dangerous_attr(alias.name):
+                    reasons.append(f"Imports {alias.name} from os")
+        elif isinstance(node, ast.Attribute):
+            owners = _resolve_dotted_names(node.value, module_aliases)
+            for owner in owners:
+                top = owner.split(".")[0]
+                if top == "os" and owner == "os" and _is_os_dangerous_attr(node.attr):
+                    reasons.append(f"Executes external command via os.{node.attr}()")
+                elif top == "subprocess" and node.attr in _EXEC_OR_SYS_CALLS:
+                    reasons.append(f"Executes external command via subprocess.{node.attr}()")
+                elif top == "builtins" and node.attr in _DANGEROUS_BUILTINS:
+                    reasons.append(f"Calls builtins.{node.attr}()")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            attr = func.attr if isinstance(func, ast.Attribute) else None
+            name = func.id if isinstance(func, ast.Name) else None
+            if name and name in imported_funcs:
+                for top, orig in imported_funcs[name]:
+                    if orig == "*" or _is_os_dangerous_attr(orig):
+                        reasons.append(f"Calls {orig}() imported from {top}")
+            if name and (name in _DANGEROUS_BUILTINS or _is_risky_name(name)):
+                reasons.append(f"Calls {name}()")
+            if attr and _is_risky_name(attr):
+                reasons.append(f"Calls {attr}()")
+            if attr in _FILE_MUTATING_FUNCS or name in _FILE_MUTATING_FUNCS:
+                reasons.append(f"File mutation via {attr or name}()")
+            if name == "open" or attr == "open":
+                owners = _resolve_dotted_names(func.value, module_aliases) if isinstance(func, ast.Attribute) else set()
+                open_reason = _open_mode_is_risky(node, owners)
+                if open_reason:
+                    reasons.append(open_reason)
+
+    return reasons
+
+
+def _classify_mutation_risk_tree(tree, module_aliases=None):
+    """Return list of QGIS project/layer mutation reasons."""
+    if module_aliases is None:
+        module_aliases, _ = _collect_aliases(tree)
+    reasons = []
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in _SIDE_EFFECT_HELPERS:
+                reasons.append(f"Calls {func.id}()")
+            continue
+        if not isinstance(func, ast.Attribute):
+            continue
+        if func.attr in _MUTATING_ATTRS or func.attr == "trigger":
+            reasons.append(f"Calls {func.attr}()")
+            continue
+        owners = _resolve_dotted_names(func.value, module_aliases)
+        is_instance = isinstance(func.value, ast.Call) and getattr(func.value.func, "attr", "") == "instance"
+        if func.attr == "read" and ("project" in owners or is_instance):
+            reasons.append("Opens another project")
+        if func.attr in ("run", "runAndLoadResults") and any(
+            o == "processing" or o.endswith(".processing") for o in owners
+        ):
+            first = node.args[0] if node.args else None
+            algorithm = first.value if isinstance(first, ast.Constant) else None
+            if algorithm not in _READ_ONLY_ALGORITHMS:
+                reasons.append(f"Runs Processing: {algorithm or 'unknown algorithm'}")
+
+    return reasons
+
+
+def classify_security_risk(code):
+    """Classify security risks (OS, subprocess, network, file write/delete, dynamic exec)."""
+    try:
+        tree = ast.parse(code, "<qgis_code>", "exec")
+    except SyntaxError:
         return ""
-    owner = getattr(func.value, "id", "")
-    owner = module_aliases.get(owner, owner)
-    if _is_risky_name(func.attr) or func.attr == "trigger":
-        return f"Calls {func.attr}()"
-    # project.read() and QgsProject.instance().read() replace the open project.
-    is_instance = isinstance(func.value, ast.Call) and getattr(func.value.func, "attr", "") == "instance"
-    if func.attr == "read" and (owner == "project" or is_instance):
-        return "Opens another project"
-    if owner == "processing" and func.attr in ("run", "runAndLoadResults"):
-        first = node.args[0] if node.args else None
-        algorithm = first.value if isinstance(first, ast.Constant) else None
-        if algorithm not in _READ_ONLY_ALGORITHMS:
-            return f"Runs Processing: {algorithm or 'unknown algorithm'}"
-    return ""
+    reasons = _classify_security_risk_tree(tree)
+    if not reasons:
+        return ""
+    return "; ".join(list(dict.fromkeys(reasons))[:3])
+
+
+def classify_mutation_risk(code):
+    """Classify QGIS project/layer/layout mutation risks."""
+    try:
+        tree = ast.parse(code, "<qgis_code>", "exec")
+    except SyntaxError:
+        return ""
+    reasons = _classify_mutation_risk_tree(tree)
+    if not reasons:
+        return ""
+    return "; ".join(list(dict.fromkeys(reasons))[:3])
 
 
 def classify_code_risk(code):
@@ -141,54 +369,9 @@ def classify_code_risk(code):
     except SyntaxError:
         return "Invalid Python syntax"
 
-    reasons = []
-    module_aliases = {}  # local name -> top-level module ("import os as o" -> {"o": "os"})
-    imported_funcs = {}  # local name -> original name ("from os import system as s" -> {"s": "system"})
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                module_aliases[alias.asname or alias.name.split(".")[0]] = alias.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            if node.module.split(".")[0] in ("os", "subprocess"):
-                for alias in node.names:
-                    imported_funcs[alias.asname or alias.name] = alias.name
-
-    for node in ast.walk(tree):
-        reason = _qt_or_qgis_risk(node, module_aliases)
-        if reason:
-            reasons.append(reason)
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] in _RISKY_MODULES:
-                    reasons.append(f"Imports {alias.name}")
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".")[0] in _RISKY_MODULES:
-                reasons.append(f"Imports from {node.module}")
-        elif isinstance(node, ast.Call):
-            attr = node.func.attr if isinstance(node.func, ast.Attribute) else None
-            name = node.func.id if isinstance(node.func, ast.Name) else None
-            if name in imported_funcs and imported_funcs[name] in _EXEC_OR_SYS_CALLS | _FILE_MUTATING_FUNCS:
-                reasons.append(f"Calls {imported_funcs[name]}() imported from os/subprocess")
-            elif name in _DANGEROUS_BUILTINS:
-                reasons.append(f"Calls {name}()")
-            elif attr in _MUTATING_ATTRS:
-                reasons.append(f"Calls {attr}()")
-            elif attr in _FILE_MUTATING_FUNCS or name in _FILE_MUTATING_FUNCS:
-                reasons.append(f"File mutation via {attr or name}()")
-            elif attr in _EXEC_OR_SYS_CALLS and isinstance(node.func, ast.Attribute):
-                val_id = getattr(node.func.value, "id", "")
-                val_id = module_aliases.get(val_id, val_id)
-                if val_id in ("os", "subprocess"):
-                    reasons.append(f"Executes external command via {val_id}.{attr}()")
-            elif name == "open" and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):
-                mode = str(node.args[1].value)
-                if any(m in mode for m in ("w", "a", "x", "+")):
-                    reasons.append("Writes file via open()")
-            elif name == "open":
-                for kw in node.keywords:
-                    if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
-                        if any(m in str(kw.value.value) for m in ("w", "a", "x", "+")):
-                            reasons.append("Writes file via open()")
+    module_aliases, imported_funcs = _collect_aliases(tree)
+    reasons = _classify_security_risk_tree(tree, module_aliases, imported_funcs)
+    reasons.extend(_classify_mutation_risk_tree(tree, module_aliases))
 
     if not reasons:
         return ""

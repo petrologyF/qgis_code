@@ -140,6 +140,39 @@ class RemoteServerTest(unittest.TestCase):
         _write_all(PartialPipe(), b"abcdefghij")
         self.assertEqual(b"".join(chunks), b"abcdefghij")
 
+    def test_mutation_risk_triggers_snapshot(self):
+        self.assertTrue(self.server.start())
+        code, out, _ = self.run_client("layer.setRenderer(r)\n")
+        self.assertEqual(code, 0)
+        self.assertIn("snap.qgz", out)
+        self.runtime.take_snapshot.assert_called_once()
+
+    def test_safe_mode_blocks_security_risk_without_executing(self):
+        self.server.safe_mode = True
+        self.assertTrue(self.server.start())
+        for risky in ("import os\nos.system('dir')\n", "open('out.txt', 'w').write('x')\n"):
+            with self.subTest(risky=risky):
+                code, out, err = self.run_client(risky)
+                self.assertEqual(code, 1)
+                self.assertIn("Blocked by safe mode", out + err)
+                self.runtime.execute.assert_not_called()
+                self.runtime.take_snapshot.assert_not_called()
+
+    def test_safe_mode_allows_qgis_mutation_and_read_only(self):
+        flag = [True]
+        self.server.safe_mode = lambda: flag[0]
+        self.assertTrue(self.server.start())
+        code, out, err = self.run_client("processing.run('native:buffer', {})\n")
+        self.assertEqual(code, 0, err)
+        self.assertIn("snap.qgz", out)
+        self.runtime.execute.assert_called_once()
+
+        # Callable safe_mode can be toggled dynamically.
+        flag[0] = False
+        code2, _, err2 = self.run_client("import os\nos.system('dir')\n")
+        self.assertEqual(code2, 0, err2)
+        self.assertEqual(self.runtime.execute.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

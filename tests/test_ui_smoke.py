@@ -60,13 +60,15 @@ class PluginSmokeTest(unittest.TestCase):
         plugin.initGui()
         try:
             self.assertIsNotNone(plugin.remote_action)
+            self.assertIsNotNone(plugin.safe_mode_action)
             self.assertIsNotNone(plugin.restore_action)
             self.assertEqual(plugin.status_label.text(), "QGIS_code: OFF")
             self.assertIsNotNone(plugin.provider)
-            self.assertEqual(self.iface.addPluginToMenu.call_count, 2)
+            self.assertEqual(self.iface.addPluginToMenu.call_count, 3)
         finally:
             plugin.unload()
         self.assertIsNone(plugin.remote_action)
+        self.assertIsNone(plugin.safe_mode_action)
         self.assertIsNone(plugin.restore_action)
         self.assertIsNone(plugin.status_label)
         self.assertIsNone(plugin.provider)
@@ -154,6 +156,41 @@ class PluginSmokeTest(unittest.TestCase):
                 self.assertFalse(plugin.remote_action.isChecked())
         finally:
             plugin.unload()
+
+    def test_safe_mode_toggle_persists_setting_and_updates_remote(self):
+        from qgis_code.plugin import SAFE_MODE_SETTING, QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            self.assertFalse(plugin.safe_mode_action.isChecked())
+            self.assertFalse(QSettings().value(SAFE_MODE_SETTING, False, type=bool))
+            with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
+                mock_server = mock_server_cls.return_value
+                mock_server.start.return_value = True
+                plugin.set_external_control(True)
+                mock_server_cls.assert_called_once()
+                self.assertFalse(mock_server_cls.call_args.kwargs["safe_mode"])
+
+                plugin.safe_mode_action.setChecked(True)
+                self.assertTrue(QSettings().value(SAFE_MODE_SETTING, False, type=bool))
+                self.assertTrue(plugin.remote.safe_mode)
+
+                plugin.safe_mode_action.setChecked(False)
+                self.assertFalse(QSettings().value(SAFE_MODE_SETTING, False, type=bool))
+                self.assertFalse(plugin.remote.safe_mode)
+
+                plugin.safe_mode_action.setChecked(True)
+        finally:
+            plugin.unload()
+
+        # Reloading restores the persisted setting.
+        plugin2 = QgisCodePlugin(self.iface)
+        plugin2.initGui()
+        try:
+            self.assertTrue(plugin2.safe_mode_action.isChecked())
+        finally:
+            plugin2.unload()
 
 
 if __name__ == "__main__":

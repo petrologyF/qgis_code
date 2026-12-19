@@ -10,7 +10,7 @@ import json
 
 from qgis.PyQt.QtNetwork import QLocalServer, QLocalSocket
 
-from .safety import classify_code_risk
+from .safety import classify_mutation_risk, classify_security_risk
 
 PIPE_NAME = "qgis_code_remote"
 _MAX_REQUEST_BYTES = 1_000_000
@@ -26,9 +26,10 @@ def _parse_request(request):
 
 
 class RemoteServer:
-    def __init__(self, runtime, name=PIPE_NAME):
+    def __init__(self, runtime, name=PIPE_NAME, safe_mode=False):
         self.runtime = runtime
         self.name = name
+        self.safe_mode = safe_mode
         self._server = None
         self._busy = False
         self._sockets = set()
@@ -102,11 +103,23 @@ class RemoteServer:
             return
         self._run(sock, code, preview=preview)
 
+    def _is_safe_mode(self):
+        return bool(self.safe_mode()) if callable(self.safe_mode) else bool(self.safe_mode)
+
     def _run(self, sock, code, preview=False):
         # Executed code may spin the event loop; do not start a second script inside the first.
         if self._busy:
             self._reply(sock, False, "QGIS is still running the previous script.")
             return
+        if self._is_safe_mode():
+            sec_reason = classify_security_risk(code)
+            if sec_reason:
+                self._reply(
+                    sock,
+                    False,
+                    f"Blocked by safe mode: {sec_reason}.",
+                )
+                return
         self._busy = True
         snapshot = ""
         warning = ""
@@ -132,7 +145,7 @@ class RemoteServer:
 
     def _snapshot_if_risky(self, code):
         """Return (snapshot_path, warning_text) for risky code."""
-        if not classify_code_risk(code):
+        if not (classify_security_risk(code) or classify_mutation_risk(code)):
             return "", ""
         edit_layers = self.runtime.open_edit_layers()
         if edit_layers:

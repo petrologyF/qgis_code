@@ -12,6 +12,7 @@ from .core.remote import PIPE_NAME, RemoteServer
 from .core.runtime import QgisRuntime
 
 REMOTE_SETTING = "qgis_code/external_control"
+SAFE_MODE_SETTING = "qgis_code/safe_mode"
 
 
 def _latest_snapshot():
@@ -32,6 +33,7 @@ class QgisCodePlugin:
         self.runtime = None
         self.remote = None
         self.remote_action = None
+        self.safe_mode_action = None
         self.restore_action = None
         self.status_label = None
 
@@ -45,6 +47,15 @@ class QgisCodePlugin:
             "Let programs running as you (for example Claude Code) run Python in this QGIS window"
         )
         self.iface.addPluginToMenu("QGIS_code", self.remote_action)
+
+        self.safe_mode_action = QAction("Safe mode (block OS and file access)", self.iface.mainWindow())
+        self.safe_mode_action.setCheckable(True)
+        self.safe_mode_action.setToolTip(
+            "Block OS, subprocess, network, and file-writing calls from external control"
+        )
+        self.safe_mode_action.setChecked(QSettings().value(SAFE_MODE_SETTING, False, type=bool))
+        self.safe_mode_action.toggled.connect(self._on_safe_mode_toggled)
+        self.iface.addPluginToMenu("QGIS_code", self.safe_mode_action)
 
         self.restore_action = QAction("Restore last snapshot", self.iface.mainWindow())
         self.restore_action.setToolTip("Restore the project from the most recent automatic snapshot")
@@ -90,6 +101,16 @@ class QgisCodePlugin:
                 return
         self.set_external_control(enabled)
 
+    def _is_safe_mode(self):
+        if self.safe_mode_action is not None:
+            return bool(self.safe_mode_action.isChecked())
+        return bool(QSettings().value(SAFE_MODE_SETTING, False, type=bool))
+
+    def _on_safe_mode_toggled(self, enabled):
+        QSettings().setValue(SAFE_MODE_SETTING, bool(enabled))
+        if self.remote is not None:
+            self.remote.safe_mode = bool(enabled)
+
     def set_external_control(self, enabled):
         if enabled:
             started = self._start_remote()
@@ -107,10 +128,10 @@ class QgisCodePlugin:
             return True
         if self.runtime is None:
             self.runtime = self._create_runtime()
-        remote = RemoteServer(self.runtime, name=PIPE_NAME)
+        remote = RemoteServer(self.runtime, name=PIPE_NAME, safe_mode=self._is_safe_mode())
         if not remote.start():
             pid_name = f"{PIPE_NAME}_{os.getpid()}"
-            remote = RemoteServer(self.runtime, name=pid_name)
+            remote = RemoteServer(self.runtime, name=pid_name, safe_mode=self._is_safe_mode())
             if not remote.start():
                 self.iface.messageBar().pushMessage(
                     "QGIS_code", "External control could not start."
@@ -145,7 +166,7 @@ class QgisCodePlugin:
                 bar.removeWidget(self.status_label)
             self.status_label.deleteLater()
             self.status_label = None
-        for attr in ("remote_action", "restore_action"):
+        for attr in ("remote_action", "safe_mode_action", "restore_action"):
             action = getattr(self, attr)
             if action is not None:
                 self.iface.removePluginMenu("QGIS_code", action)
