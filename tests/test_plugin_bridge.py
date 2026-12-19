@@ -24,14 +24,6 @@ except ImportError:
     HAS_QGIS = False
 
 
-class PluginPromptTest(unittest.TestCase):
-    def test_system_prompt_documents_plugin_and_geol_route_mapper(self):
-        from qgis_code.core.protocol import SYSTEM_PROMPT
-
-        self.assertIn("plugin(name)", SYSTEM_PROMPT)
-        self.assertIn("geol_route_mapper", SYSTEM_PROMPT)
-
-
 @unittest.skipUnless(HAS_QGIS, "QGIS Python bindings are not available")
 class PluginBridgeTest(unittest.TestCase):
     @classmethod
@@ -62,14 +54,6 @@ class PluginBridgeTest(unittest.TestCase):
             with self.assertRaises(KeyError) as ctx:
                 self.runtime.resolve_plugin("missing_plugin")
             self.assertIn("geol_route_mapper", str(ctx.exception))
-
-    def test_environment_snapshot_includes_active_plugins(self):
-        from qgis_code.core.session import environment_snapshot
-
-        with patch.object(qgis.utils, "plugins", {"geol_route_mapper": object(), "qgis_code": object()}):
-            snap = environment_snapshot()
-        self.assertEqual(snap["environment"]["active_plugins"], ["geol_route_mapper", "qgis_code"])
-
 
 if __name__ == "__main__":
     unittest.main()

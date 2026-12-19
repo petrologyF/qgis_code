@@ -14,6 +14,12 @@ MAX_SKILL_CHARS = 20_000
 _NAME_RE = re.compile(r"[^a-z0-9_\-]+")
 
 
+def default_knowledge_dir():
+    from qgis.core import QgsApplication
+
+    return Path(QgsApplication.qgisSettingsDirPath()) / "qgis_code"
+
+
 def _slug(name):
     slug = _NAME_RE.sub("-", str(name).strip().lower()).strip("-")
     if not slug:

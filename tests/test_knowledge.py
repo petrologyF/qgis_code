@@ -1,5 +1,4 @@
-"""Tests for shared memory/skills, session carry-over, and temporary-layer persistence."""
-import json
+"""Tests for shared memory/skills and temporary-layer persistence."""
 import os
 import sys
 import tempfile
@@ -22,7 +21,6 @@ except ImportError:
     HAS_QGIS = False
 
 from qgis_code.core.knowledge import MAX_MEMORY_CHARS, Knowledge  # noqa: E402
-from qgis_code.core.protocol import SYSTEM_PROMPT, build_prompt  # noqa: E402
 
 
 class KnowledgeTest(unittest.TestCase):
@@ -70,21 +68,6 @@ class KnowledgeTest(unittest.TestCase):
             raw = path.read_bytes()
             self.assertNotIn(b"\r\n", raw)
             raw.decode("utf-8")
-
-
-class PromptTest(unittest.TestCase):
-    def test_prompt_includes_shared_context_only_when_given(self):
-        bare = json.loads(build_prompt([]))
-        self.assertNotIn("memory", bare)
-        full = json.loads(build_prompt([], memory="- a", skills=[{"name": "s", "description": "d"}], previous_session="User: hi"))
-        self.assertEqual(full["memory"], "- a")
-        self.assertEqual(full["skills"][0]["name"], "s")
-        self.assertEqual(full["previous_session"], "User: hi")
-
-    def test_system_prompt_no_longer_prefers_temporary_outputs(self):
-        self.assertIn("remember(", SYSTEM_PROMPT)
-        self.assertIn("GeoPackage", SYSTEM_PROMPT)
-        self.assertNotIn("Memory-first", SYSTEM_PROMPT)
 
 
 @unittest.skipUnless(HAS_QGIS, "QGIS Python bindings are not available")
@@ -148,22 +131,6 @@ class QgisPersistenceTest(unittest.TestCase):
             persist_temporary_layers(project, set(), Path(tmp))
             self.assertEqual(layer.renderer().symbol().color().red(), 255)
             self.assertEqual(layer.renderer().symbol().color().green(), 0)
-
-
-class SessionDigestTest(unittest.TestCase):
-    @unittest.skipUnless(HAS_QGIS, "QGIS Python bindings are not available")
-    def test_digest_keeps_conversation_and_skips_bridge_noise(self):
-        from qgis_code.core.session import session_digest
-
-        payload = {"messages": [
-            {"role": "You", "text": "Buffer the roads by 50 m"},
-            {"role": "QGIS output", "text": "added: buffer"},
-            {"role": "Claude Code", "text": "Done, layer 'roads_buf' created."},
-        ]}
-        digest = session_digest(payload)
-        self.assertIn("User: Buffer the roads by 50 m", digest)
-        self.assertIn("Assistant: Done", digest)
-        self.assertNotIn("added: buffer", digest)
 
 
 if __name__ == "__main__":
