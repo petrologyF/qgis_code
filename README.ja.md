@@ -35,6 +35,18 @@
 
 [Releases](https://github.com/petrologyF/qgis_code/releases) から `qgis_code.zip` をダウンロードし、QGIS の **プラグイン → プラグインの管理とインストール… → ZIP からインストール** で読み込みます。
 
+### コマンドラインクライアント
+
+スタンドアロンの `qgis-remote` CLI と同梱スキルをインストールできます：
+
+```bash
+pipx install git+https://github.com/petrologyF/qgis_code
+qgis-remote --help
+qgis-remote --install-skill
+```
+
+通信には Windows では名前付きパイプ（`\\.\pipe\qgis_code_remote`）、macOS / Linux では Unix ドメインソケット（`$TMPDIR/qgis_code_remote` または `/tmp/qgis_code_remote`）を使用します。
+
 ## 使い方（Windows のみ）
 
 1. **プラグイン → QGIS_code → Allow external control** をオンにします（既定はオフ）。

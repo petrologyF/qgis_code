@@ -1,4 +1,4 @@
-"""Run PyQGIS code in the open QGIS window (Windows, standard library only).
+"""Run PyQGIS code in the open QGIS window (cross-platform, standard library only).
 
 Usage:
     python qgis_remote.py script.py
@@ -7,12 +7,14 @@ Usage:
     python qgis_remote.py - --preview < script.py   (run the script, then the image)
 
 Requires the QGIS_code plugin with "Allow external control" enabled.
-Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached.
+Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached, 3 timeout.
 """
 import argparse
 import json
 import os
 import shutil
+import socket
+import stat
 import sys
 import threading
 import time
@@ -28,10 +30,32 @@ MAX_REQUEST_BYTES = 1_000_000
 DEFAULT_TIMEOUT_SEC = 130
 
 
+def socket_path(name, environ=None):
+    """Return the POSIX AF_UNIX socket path Qt's QLocalServer listens on."""
+    env = os.environ if environ is None else environ
+    tmpdir = (env.get("TMPDIR") or "/tmp").rstrip("/") or "/"
+    return f"{tmpdir}/{name}" if tmpdir != "/" else f"/{name}"
+
+
 def list_pipes():
-    """Return active qgis_code_remote* named pipes on Windows."""
+    """Return active qgis_code_remote* pipe or socket names."""
+    if os.name == "nt":
+        try:
+            return sorted(name for name in os.listdir(r"\\.\pipe") if name.startswith(PIPE_PREFIX))
+        except OSError:
+            return []
+    tmp_dir = (os.environ.get("TMPDIR") or "/tmp").rstrip("/") or "/"
     try:
-        return sorted(name for name in os.listdir(r"\\.\pipe") if name.startswith(PIPE_PREFIX))
+        names = []
+        for entry in os.scandir(tmp_dir):
+            if entry.name.startswith(PIPE_PREFIX):
+                try:
+                    mode = entry.stat(follow_symlinks=False).st_mode
+                except OSError:
+                    continue
+                if stat.S_ISSOCK(mode):
+                    names.append(entry.name)
+        return sorted(names)
     except OSError:
         return []
 
@@ -46,9 +70,17 @@ def parse_args():
     parser.add_argument("--wait-interval", type=float, default=1.0, help="polling interval in seconds for --wait")
     parser.add_argument("--json", action="store_true", help="print the raw reply JSON")
     parser.add_argument("--auto-restore", action="store_true", help="restore snapshot if the script fails")
-    parser.add_argument("--list", action="store_true", help="list active QGIS_code pipes and exit")
+    parser.add_argument("--list", action="store_true", help="list active QGIS_code pipes/sockets and exit")
     parser.add_argument("--pid", type=int, help="target a specific QGIS process PID")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="reply timeout in seconds")
+    parser.add_argument(
+        "--install-skill",
+        nargs="?",
+        const="~/.claude/skills",
+        metavar="TARGET_DIR",
+        help="install the bundled qgis-live skill into TARGET_DIR (default: ~/.claude/skills) and exit",
+    )
+    parser.add_argument("--force", action="store_true", help="overwrite existing files when using --install-skill")
     parser.add_argument("--pipe", default=PIPE_PREFIX, help=argparse.SUPPRESS)
     return parser.parse_args()
 
@@ -84,15 +116,25 @@ def send(pipe_name, code, preview=False, preview_width=500, timeout=DEFAULT_TIME
     def _worker():
         data = b""
         try:
-            with open(rf"\\.\pipe\{pipe_name}", "r+b", buffering=0) as pipe:
-                _write_all(pipe, payload)
-                while not data.endswith(b"\n"):
-                    chunk = pipe.read(65536)
-                    if not chunk:
-                        break
-                    data += chunk
+            if os.name == "nt":
+                with open(rf"\\.\pipe\{pipe_name}", "r+b", buffering=0) as pipe:
+                    _write_all(pipe, payload)
+                    while not data.endswith(b"\n"):
+                        chunk = pipe.read(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+            else:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.connect(socket_path(pipe_name))
+                    sock.sendall(payload)
+                    while not data.endswith(b"\n"):
+                        chunk = sock.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
         except OSError as exc:
-            # QGIS closes the pipe right after replying; that is fine if the reply is complete.
+            # QGIS closes the pipe/socket right after replying; that is fine if the reply is complete.
             if not data.endswith(b"\n"):
                 result["error"] = exc
                 return
@@ -168,6 +210,27 @@ def _wait_for_task(pipe_name, tid, interval, timeout, as_json=False):
         time.sleep(sleep_for)
 
 
+def _find_bundled_skill():
+    """Locate the bundled skills/qgis-live directory in repo or installed wheel."""
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "skills" / "qgis-live", here.parent / "skills" / "qgis-live"):
+        if candidate.is_dir() and (candidate / "SKILL.md").is_file():
+            return candidate
+    return None
+
+
+def install_skill(target_dir="~/.claude/skills", force=False):
+    """Copy the bundled qgis-live skill into <target_dir>/qgis-live. Return destination Path."""
+    src = _find_bundled_skill()
+    if src is None:
+        raise FileNotFoundError("Bundled qgis-live skill directory was not found.")
+    dest = Path(target_dir).expanduser() / "qgis-live"
+    if dest.exists() and not force:
+        raise FileExistsError(f"Skill directory already exists: {dest} (pass --force to overwrite)")
+    shutil.copytree(src, dest, dirs_exist_ok=True)
+    return dest
+
+
 def _auto_restore(pipe_name, snapshot, timeout, to_stderr=False):
     reply = send(pipe_name, f"print(restore_snapshot({snapshot!r}))\n", timeout=timeout)
     stream = sys.stderr if to_stderr else sys.stdout
@@ -184,6 +247,15 @@ def main():
     if args.list:
         for name in list_pipes():
             print(name)
+        return EXIT_OK
+
+    if args.install_skill is not None:
+        try:
+            dest = install_skill(args.install_skill, force=args.force)
+        except (FileExistsError, FileNotFoundError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return EXIT_SCRIPT_FAILED
+        print(f"Installed qgis-live skill to {dest}")
         return EXIT_OK
 
     pipe_name = f"{PIPE_PREFIX}_{args.pid}" if args.pid is not None else args.pipe

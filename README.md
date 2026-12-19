@@ -35,6 +35,18 @@ Read [Security and privacy](#security-and-privacy) first. Tested on Windows only
 
 Download `qgis_code.zip` from [Releases](https://github.com/petrologyF/qgis_code/releases), then in QGIS open **Plugins → Manage and Install Plugins… → Install from ZIP** and pick the file.
 
+### Command-line client
+
+Install the standalone `qgis-remote` CLI and bundled skill:
+
+```bash
+pipx install git+https://github.com/petrologyF/qgis_code
+qgis-remote --help
+qgis-remote --install-skill
+```
+
+Transport uses a named pipe (`\\.\pipe\qgis_code_remote`) on Windows and a Unix domain socket (`$TMPDIR/qgis_code_remote` or `/tmp/qgis_code_remote`) on macOS/Linux.
+
 ## Usage (Windows only)
 
 1. Turn on **Plugins → QGIS_code → Allow external control** (off by default).

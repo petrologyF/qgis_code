@@ -1,7 +1,11 @@
-"""External control server and its command-line client. Skipped without QGIS or outside Windows."""
+"""External control server and its command-line client."""
+import json
 import os
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -230,6 +234,102 @@ class RemoteServerTest(unittest.TestCase):
         code_t, _, err_t = self.run_client("", "--wait", "task3", "--wait-interval", "0.05", "--timeout", "0.1")
         self.assertEqual(code_t, 3)
         self.assertIn("Timed out", err_t)
+
+
+class SocketPathTest(unittest.TestCase):
+    def test_socket_path_defaults_and_tmpdir(self):
+        from qgis_code.client.qgis_remote import socket_path
+
+        self.assertEqual(socket_path("qgis_code_remote", {}), "/tmp/qgis_code_remote")
+        self.assertEqual(socket_path("qgis_code_remote", {"TMPDIR": ""}), "/tmp/qgis_code_remote")
+        self.assertEqual(socket_path("qgis_code_remote", {"TMPDIR": "/var/tmp"}), "/var/tmp/qgis_code_remote")
+        self.assertEqual(
+            socket_path("qgis_code_remote_12", {"TMPDIR": "/var/folders/xx/T/"}),
+            "/var/folders/xx/T/qgis_code_remote_12",
+        )
+        self.assertEqual(socket_path("qgis_code_remote", {"TMPDIR": "/"}), "/qgis_code_remote")
+
+
+class PackagingAndSkillInstallTest(unittest.TestCase):
+    def test_pyproject_version_matches_metadata(self):
+        import configparser
+        import re
+
+        root = Path(__file__).resolve().parents[1]
+        cfg = configparser.ConfigParser()
+        cfg.read(root / "metadata.txt", encoding="utf-8")
+        meta_version = cfg["general"]["version"].strip()
+
+        pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+        self.assertIsNotNone(match, "version not found in pyproject.toml")
+        self.assertEqual(match.group(1), meta_version)
+
+    def test_install_skill_to_temp_dir_and_force(self):
+        import contextlib
+        import io
+        import qgis_code.client.qgis_remote as qr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "skills"
+            buf = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", ["qgis_remote.py", "--install-skill", str(target)]), contextlib.redirect_stdout(buf):
+                rc = qr.main()
+            self.assertEqual(rc, qr.EXIT_OK)
+            dest = target / "qgis-live"
+            self.assertTrue((dest / "SKILL.md").is_file())
+            self.assertTrue((dest / "references").is_dir())
+            self.assertIn(str(dest), buf.getvalue())
+
+            # Without --force, refuse to overwrite existing folder.
+            extra = dest / "keep_me.txt"
+            extra.write_text("keep", encoding="utf-8")
+            err_buf = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", ["qgis_remote.py", "--install-skill", str(target)]), contextlib.redirect_stderr(err_buf):
+                rc2 = qr.main()
+            self.assertEqual(rc2, qr.EXIT_SCRIPT_FAILED)
+            self.assertIn("--force", err_buf.getvalue())
+
+            # With --force, overwrite in place without deleting extra files.
+            out_buf = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", ["qgis_remote.py", "--install-skill", str(target), "--force"]), contextlib.redirect_stdout(out_buf):
+                rc3 = qr.main()
+            self.assertEqual(rc3, qr.EXIT_OK)
+            self.assertTrue(extra.is_file())
+            self.assertEqual(extra.read_text(encoding="utf-8"), "keep")
+
+
+@unittest.skipUnless(os.name != "nt", "needs POSIX AF_UNIX")
+class PosixSocketClientTest(unittest.TestCase):
+    def test_send_and_list_over_unix_socket(self):
+        import qgis_code.client.qgis_remote as qr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            name = "qgis_code_remote_test"
+            sock_file = Path(tmp) / name
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_file))
+            srv.listen(1)
+
+            def _serve():
+                conn, _ = srv.accept()
+                with conn:
+                    req = conn.recv(4096)
+                    payload = json.loads(req.decode("utf-8"))
+                    reply = json.dumps({"ok": True, "output": f"got:{payload['code']}", "snapshot": ""}) + "\n"
+                    conn.sendall(reply.encode("utf-8"))
+
+            t = threading.Thread(target=_serve, daemon=True)
+            t.start()
+            try:
+                with unittest.mock.patch.dict(os.environ, {"TMPDIR": tmp}):
+                    self.assertIn(name, qr.list_pipes())
+                    reply = qr.send(name, "print(1)", timeout=5)
+                    self.assertTrue(reply["ok"])
+                    self.assertEqual(reply["output"], "got:print(1)")
+            finally:
+                srv.close()
+                t.join(timeout=2)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ The client is `client/qgis_remote.py` inside the plugin directory. Set `QGIS_PLU
 - Linux: `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_code`
 - macOS: `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/qgis_code`
 
-If the package is installed, a `qgis-remote` command may replace `python "<plugin_dir>/client/qgis_remote.py"`. The client uses only the standard library and a Windows named pipe (`\\.\pipe\qgis_code_remote`), so it runs on Windows.
+If `qgis-remote` is installed (`pipx install git+https://github.com/petrologyF/qgis_code`), use `qgis-remote` directly instead of `python "<plugin_dir>/client/qgis_remote.py"`, and run `qgis-remote --install-skill` to install or update this skill. The client uses only the standard library and connects over a named pipe (`\\.\pipe\qgis_code_remote`) on Windows or a Unix domain socket (`$TMPDIR/qgis_code_remote` / `/tmp/qgis_code_remote`) on macOS and Linux.
 
 PowerShell (here-string piped; the closing `'@` sits at column 0):
 
