@@ -4,7 +4,7 @@ qgisMinimumVersion=3.44
 qgisMaximumVersion=4.99
 description=External Python control bridge for QGIS (used by Claude Code and terminal tools).
 about=Let external tools running as you (for example Claude Code) run PyQGIS in your live QGIS session over a local named pipe.
-version=0.2.0
+version=0.3.0
 author=petrologyF
 email=climbing.geology@gmail.com
 homepage=https://github.com/petrologyF/qgis_code
@@ -14,4 +14,5 @@ category=Plugins
 hasProcessingProvider=yes
 icon=icons/icon.svg
 tracker=https://github.com/petrologyF/qgis_code/issues
-changelog=0.2.0 First public release
+changelog=0.3.0 External control only: chat UI removed, one pipe per QGIS window, Safe mode, layout tools, new client options
+    0.2.0 First public release

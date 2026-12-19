@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "qgis-remote"
 # Keep version in sync with metadata.txt
-version = "0.2.0"
+version = "0.3.0"
 description = "Cross-platform CLI client for controlling a live QGIS session via QGIS_code"
 readme = "README.md"
 license = "MIT"

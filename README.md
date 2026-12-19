@@ -2,103 +2,79 @@
 
 English | [日本語](README.ja.md)
 
-External PyQGIS control bridge for **QGIS 3.44–4.x** (PyQt5 / PyQt6 compatible), allowing **Claude Code** or other terminal tools to inspect and drive a live QGIS session over a local named pipe.
+Lets a terminal tool such as **Claude Code** run PyQGIS inside your open QGIS window, over a local named pipe. QGIS 3.44–4.x (PyQt5 / PyQt6). Tested on Windows only.
 
-## Quick start
+> [!warning]
+> While **Allow external control** is on, any program running as your user can execute Python in QGIS without asking. It is off by default; turn it off when unused. Copy important data first.
+
+## Install
 
 1. Download `qgis_code.zip` from [Releases](https://github.com/petrologyF/qgis_code/releases).
-2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP**.
-3. Turn on **Plugins → QGIS_code → Allow external control** (off by default).
-4. Send Python code from a terminal using `client/qgis_remote.py`.
+2. QGIS: **Plugins → Manage and Install Plugins → Install from ZIP**.
+3. **Plugins → QGIS_code → Allow external control**.
 
-Read [Security and privacy](#security-and-privacy) first. Tested on Windows only.
-
-## Features
-
-- **External control (`client/qgis_remote.py` → `core/remote.py`)**: Drive the open QGIS window from Claude Code or another terminal tool over a user-restricted local socket / named pipe.
-- **Status indicator & snapshot undo**: Status bar indicator (`QGIS_code: ON` / `OFF`) and **Plugins → QGIS_code → Restore last snapshot** to restore the most recent automatic `.qgz` snapshot.
-- **Pre-flight & runtime safety**:
-  - Hidden/bidi Unicode check, syntax check, and common PyQGIS trap detection (`mapLayersByName` typo hints, `QgsSpatialIndex` list check).
-  - Secret scrubbing (`sk-...`, `AIza...`, `Bearer` tokens, URI passwords) on captured stdout/errors.
-  - Automatic `.qgz` project snapshots before risky runs.
-  - Auto-persistence of new in-memory vector layers to `<project name>_ai_layers.gpkg` (or `qgis_code/layers/` for unsaved projects).
-- **Live QGIS helpers & Processing provider**:
-  - Execution namespace pre-binds `iface`, `project`, `canvas`, `active_layer`, `processing`, `qgis`, `layer(name_or_id)`, `plugin(name)`, `alg_info(alg_id)`, `summary()`, `preview_canvas()`, `preview_layout(name=None)`, and `run_async(alg_id, params)`.
-  - Registers `qgis_code:project_state`, `qgis_code:download_file`, `qgis_code:validate_layer`, and `qgis_code:prepare_metric_layer`.
-
-## Requirements
-
-- **QGIS**: 3.44 or later (QGIS 3.x / 4.x).
-- **OS**: Tested on Windows only.
-
-## Installation
-
-Download `qgis_code.zip` from [Releases](https://github.com/petrologyF/qgis_code/releases), then in QGIS open **Plugins → Manage and Install Plugins… → Install from ZIP** and pick the file.
-
-### Command-line client
-
-Install the standalone `qgis-remote` CLI and bundled skill:
+Optional command-line client and agent skill (standard library only):
 
 ```bash
 pipx install git+https://github.com/petrologyF/qgis_code
-qgis-remote --help
 qgis-remote --install-skill
 ```
 
-Transport uses a named pipe (`\\.\pipe\qgis_code_remote`) on Windows and a Unix domain socket (`$TMPDIR/qgis_code_remote` or `/tmp/qgis_code_remote`) on macOS/Linux.
+After updating the plugin files, restart QGIS; the client warns if the running code is older than the files.
 
-## Usage (Windows only)
-
-1. Turn on **Plugins → QGIS_code → Allow external control** (off by default).
-2. Pass Python code to the client.
+## Use
 
 ```bash
 python client/qgis_remote.py script.py            # run a file
-echo "summary()" | python client/qgis_remote.py   # pass code directly
-python client/qgis_remote.py --preview            # save a 500 px map image and print its path
+echo "summary()" | python client/qgis_remote.py -  # run code from stdin
+python client/qgis_remote.py --preview             # save a map image, print path and size
+python client/qgis_remote.py --list                # list running QGIS windows
 ```
 
-`summary()` prints one line per layer with its type, feature count, fields, CRS and extent, and flags `unsaved-changes`.
+Main options: `--preview-layer NAME`, `--preview-extent X0,Y0,X1,Y1`, `--preview-layout NAME`, `--preview-out PATH`, `--wait TASK_ID`, `--json`, `--auto-restore`, `--pid`, `--project`, `--timeout`. See `qgis-remote --help`.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Success |
 | 1 | The code raised an error |
-| 2 | QGIS could not be reached (check that it is running and the menu item is on) |
-| 3 | Timed out waiting for a reply |
-| 4 | Multiple QGIS windows are running (use `--list`, `--project`, `--pid`, or `QGIS_REMOTE_PID`) |
+| 2 | QGIS unreachable (running? menu item on?) |
+| 3 | Timed out |
+| 4 | Several QGIS windows; choose with `--project`, `--pid` or `QGIS_REMOTE_PID` |
 
-> [!warning]
-> While this is on, any program running as your user can execute code inside QGIS without asking. Turn it off when you are not using it.
+Each QGIS window listens on its own pipe, `qgis_code_remote_<pid>`.
 
-## Security and privacy
+Names available in the code you run: `iface`, `project`, `canvas`, `active_layer`, `processing`, `layer()`, `summary()`, `layout_info()`, `preview_canvas()`, `preview_layout()`, `run_async()` / `task_status()`, `save_project_safe()`, `repoint_layer()`, `reload_layers()`, `style_categorized()`, `style_graduated()`, `export_layout()`. The helpers also work without a QGIS window: see `core/standalone.py`.
 
-> [!warning]
-> This plugin runs Python sent by local processes inside QGIS, with your own permissions. Copy important data first.
+Processing algorithms: `qgis_code:project_state`, `validate_layer`, `prepare_metric_layer`, `download_file`.
 
-- The named pipe / local socket is restricted to the current user (`UserAccessOption`); no network port is opened.
-- **Restore last snapshot** restores the project (`.qgz`). It does not restore edited data files or created and deleted files.
-- Strings that look like passwords or API keys are masked in captured output, but not all of them are detected.
-- Memory (`qgis_code/memory.md`) and skills (`qgis_code/skills/<name>.md`) are stored as plain files under `qgis_code/` in the QGIS settings folder. Nothing is sent to the developer.
+## Safety
 
-## Development & Testing
+- The pipe is restricted to the current user; no network port is opened.
+- Before risky runs the project is saved as a `.qgz` snapshot in the temporary folder. **Restore last snapshot** restores the project only, not edited or deleted data files.
+- Code is checked before it runs (syntax, hidden Unicode, common PyQGIS mistakes). Passwords and API keys are masked in output, but not every one is detected.
+- **Safe mode** (off by default) refuses code that uses the OS, subprocesses, the network or files.
+- Runs stop after 120 s by default (**Execution timeout…**); use `run_async` for long jobs.
+- New in-memory vector layers are saved to `<project>_ai_layers.gpkg`. Temporary rasters are not saved.
+- Memory and skill notes are plain files under `qgis_code/` in the QGIS settings folder. Nothing is sent to the developer.
 
-Pure-Python unit tests run without a live QGIS GUI:
+## Develop
+
+Tests run with QGIS's own Python:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-### Project structure
-- `plugin.py` — QGIS plugin entry point, menu actions, status indicator, and Processing provider registration
-- `core/safety.py` — AST pre-flight checks, risk classifier, secret scrubber, traceback hints
-- `core/runtime.py` — PyQGIS `exec()` harness, layer/algorithm helpers, diffing, `.qgz` snapshots
-- `core/processing_provider.py` — `qgis_code:project_state`, `qgis_code:download_file`, `qgis_code:validate_layer`, `qgis_code:prepare_metric_layer`
-- `core/remote.py`, `client/qgis_remote.py` — External control server and client
-- `core/knowledge.py`, `core/geoutil.py`, `core/tasks.py`, `core/timeout.py` — Shared memory/skills, geometry/CRS helpers, async task tracking, execution timeout
-- `icons/icon.svg` — Plugin-manager icon
-- `tests/` — Unit and offscreen QGIS tests
-
-## License
+`plugin.py` (menu, status bar), `core/` (server, runtime, safety, tasks, helpers), `client/qgis_remote.py` (client), `skills/qgis-live/` (agent skill), `scripts/build_zip.py` (release zip).
 
 MIT License. See [LICENSE](LICENSE).
+
+## Changes from 0.2.0 (0.3.0)
+
+- **Breaking:** the in-QGIS chat dock and the built-in agent runners were removed. QGIS_code is now external control only; its menu has Allow external control, Safe mode, Restore last snapshot and Execution timeout.
+- **Breaking:** each window uses the pipe `qgis_code_remote_<pid>`. With several windows and no choice, the client runs nothing and exits with code 4. Older plugins used the shared name `qgis_code_remote`.
+- Client: `--list`, `--pid`, `--project`, `--wait`, `--json`, `--auto-restore`, `--preview-layer`, `--preview-extent`, `--preview-layout`, `--preview-out`, `--install-skill`; stale-code warning.
+- New helpers: `layout_info`, `reload_layers`, `repoint_layer`, `save_project_safe`, `style_categorized`, `style_graduated`, `export_layout`, `task_status`, `restore_snapshot`, `utm_epsg`; `summary()` lists layouts and warns about layers they lose.
+- Safety: Safe mode, execution timeout setting, separate security and project-change checks, snapshots kept in the temporary folder.
+- Fixes: duplicate tables when saving, `projectSaved` not disconnected, temporary-raster warning for `run_async`, geometry preparation not stopping on cancel, file-access checks bypassed by aliases.
+- Packaging: bundled agent skill, `pyproject.toml` (`qgis-remote` command), reproducible release zip, release workflow.
