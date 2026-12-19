@@ -65,6 +65,8 @@ python client/qgis_remote.py --preview            # save a 500 px map image and 
 | 0 | Success |
 | 1 | The code raised an error |
 | 2 | QGIS could not be reached (check that it is running and the menu item is on) |
+| 3 | Timed out waiting for a reply |
+| 4 | Multiple QGIS windows are running (use `--list`, `--project`, `--pid`, or `QGIS_REMOTE_PID`) |
 
 > [!warning]
 > While this is on, any program running as your user can execute code inside QGIS without asking. Turn it off when you are not using it.

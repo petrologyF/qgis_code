@@ -7,7 +7,7 @@ Usage:
     python qgis_remote.py - --preview < script.py   (run the script, then the image)
 
 Requires the QGIS_code plugin with "Allow external control" enabled.
-Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached, 3 timeout.
+Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached, 3 timeout, 4 ambiguous (multiple windows).
 """
 import argparse
 import json
@@ -16,6 +16,7 @@ import shutil
 import socket
 import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -24,8 +25,10 @@ EXIT_OK = 0
 EXIT_SCRIPT_FAILED = 1
 EXIT_UNREACHABLE = 2
 EXIT_TIMEOUT = 3
+EXIT_AMBIGUOUS = 4
 
 PIPE_PREFIX = "qgis_code_remote"
+REGISTRY_DIR_NAME = "qgis_code_instances"
 MAX_REQUEST_BYTES = 1_000_000
 DEFAULT_TIMEOUT_SEC = 130
 
@@ -60,8 +63,144 @@ def list_pipes():
         return []
 
 
+def registry_dir(directory=None):
+    """Return the directory storing <pid>.json instance files."""
+    if directory is not None:
+        return Path(directory)
+    return Path(tempfile.gettempdir()) / REGISTRY_DIR_NAME
+
+
+def read_instances(directory=None):
+    """Read all valid instance records from the registry directory, skipping corrupt files."""
+    target_dir = registry_dir(directory)
+    if not target_dir.is_dir():
+        return []
+    records = []
+    for path in sorted(target_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pid = data.get("pid")
+        pipe = data.get("pipe")
+        if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(pipe, str) or not pipe:
+            continue
+        records.append(
+            {
+                "pid": pid,
+                "pipe": pipe,
+                "project_path": str(data.get("project_path") or ""),
+                "project_title": str(data.get("project_title") or ""),
+                "started": str(data.get("started") or ""),
+            }
+        )
+    return records
+
+
+def build_live_entries(instances, live_pipes):
+    """Combine live pipe names with registry metadata."""
+    by_pipe = {inst["pipe"]: inst for inst in instances}
+    entries = []
+    for pipe in live_pipes:
+        if pipe in by_pipe:
+            entries.append(dict(by_pipe[pipe]))
+            continue
+        parsed_pid = None
+        if pipe.startswith(PIPE_PREFIX + "_"):
+            suffix = pipe[len(PIPE_PREFIX) + 1 :]
+            if suffix.isdigit():
+                parsed_pid = int(suffix)
+        entries.append(
+            {
+                "pid": parsed_pid,
+                "pipe": pipe,
+                "project_path": "",
+                "project_title": "",
+                "started": "",
+            }
+        )
+    return entries
+
+
+def _matches_project(inst, text):
+    inst_path = inst.get("project_path") or ""
+    if inst_path and text:
+        if os.path.normcase(os.path.normpath(inst_path)) == os.path.normcase(os.path.normpath(text)):
+            return True
+    needle = text.lower()
+    title = (inst.get("project_title") or "").lower()
+    basename = os.path.basename(inst_path.replace("\\", "/")).lower()
+    return needle in title or needle in basename
+
+
+def _format_instance_table(entries, header):
+    lines = [header, "PID\tTITLE\tPROJECT"]
+    for inst in entries:
+        pid_str = "" if inst.get("pid") is None else str(inst["pid"])
+        title = inst.get("project_title") or ""
+        path = inst.get("project_path") or ""
+        lines.append(f"{pid_str}\t{title}\t{path}")
+    lines.append("Select one with --pid PID, --project TEXT, or QGIS_REMOTE_PID / QGIS_REMOTE_PIPE.")
+    return "\n".join(lines)
+
+
+def select_pipe(args, environ, instances, live_pipes):
+    """Select target pipe name. Return (pipe_name, error_code, message)."""
+    explicit_pipe = getattr(args, "pipe", None)
+    if explicit_pipe:
+        return explicit_pipe, EXIT_OK, ""
+
+    explicit_pid = getattr(args, "pid", None)
+    if explicit_pid is not None:
+        return f"{PIPE_PREFIX}_{explicit_pid}", EXIT_OK, ""
+
+    env_pipe = environ.get("QGIS_REMOTE_PIPE")
+    if env_pipe:
+        return env_pipe, EXIT_OK, ""
+
+    env_pid = environ.get("QGIS_REMOTE_PID")
+    if env_pid:
+        try:
+            pid_val = int(env_pid)
+        except ValueError:
+            return None, EXIT_SCRIPT_FAILED, f"Invalid QGIS_REMOTE_PID: {env_pid!r}"
+        return f"{PIPE_PREFIX}_{pid_val}", EXIT_OK, ""
+
+    live_set = set(live_pipes)
+    live_instances = [inst for inst in instances if inst.get("pipe") in live_set]
+
+    project_query = getattr(args, "project", None)
+    if project_query is not None:
+        matches = [inst for inst in live_instances if _matches_project(inst, project_query)]
+        if len(matches) == 1:
+            return matches[0]["pipe"], EXIT_OK, ""
+        if not matches:
+            return None, EXIT_UNREACHABLE, f"No live QGIS window matches project {project_query!r}."
+        return (
+            None,
+            EXIT_AMBIGUOUS,
+            _format_instance_table(matches, f"Multiple QGIS windows match project {project_query!r}:"),
+        )
+
+    if len(live_instances) == 1:
+        return live_instances[0]["pipe"], EXIT_OK, ""
+    if len(live_instances) > 1:
+        return (
+            None,
+            EXIT_AMBIGUOUS,
+            _format_instance_table(live_instances, "Multiple QGIS windows are running:"),
+        )
+    return PIPE_PREFIX, EXIT_OK, ""
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description="Run PyQGIS code in the open QGIS window.")
+    parser = argparse.ArgumentParser(
+        description="Run PyQGIS code in the open QGIS window.",
+        epilog="Exit codes: 0 success, 1 script failed, 2 unreachable, 3 timeout, 4 ambiguous (multiple windows).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("script", nargs="?", help="UTF-8 Python file; '-' or omitted reads stdin")
     parser.add_argument("--preview", action="store_true", help="save a map image and print its path")
     parser.add_argument("--preview-width", type=int, default=500, help="max width in px for --preview (default: 500)")
@@ -70,8 +209,9 @@ def parse_args():
     parser.add_argument("--wait-interval", type=float, default=1.0, help="polling interval in seconds for --wait")
     parser.add_argument("--json", action="store_true", help="print the raw reply JSON")
     parser.add_argument("--auto-restore", action="store_true", help="restore snapshot if the script fails")
-    parser.add_argument("--list", action="store_true", help="list active QGIS_code pipes/sockets and exit")
+    parser.add_argument("--list", action="store_true", help="list active QGIS_code instances/pipes and exit")
     parser.add_argument("--pid", type=int, help="target a specific QGIS process PID")
+    parser.add_argument("--project", metavar="TEXT", help="target QGIS window whose project path or title matches TEXT")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="reply timeout in seconds")
     parser.add_argument(
         "--install-skill",
@@ -81,7 +221,7 @@ def parse_args():
         help="install the bundled qgis-live skill into TARGET_DIR (default: ~/.claude/skills) and exit",
     )
     parser.add_argument("--force", action="store_true", help="overwrite existing files when using --install-skill")
-    parser.add_argument("--pipe", default=PIPE_PREFIX, help=argparse.SUPPRESS)
+    parser.add_argument("--pipe", default=None, help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -245,8 +385,13 @@ def main():
         sys.stderr.reconfigure(encoding="utf-8")
 
     if args.list:
-        for name in list_pipes():
-            print(name)
+        entries = build_live_entries(read_instances(), list_pipes())
+        if args.json:
+            print(json.dumps(entries, ensure_ascii=False))
+        else:
+            for entry in entries:
+                pid_str = "" if entry["pid"] is None else str(entry["pid"])
+                print(f"{pid_str}\t{entry['project_title']}\t{entry['project_path']}\t{entry['pipe']}")
         return EXIT_OK
 
     if args.install_skill is not None:
@@ -258,7 +403,10 @@ def main():
         print(f"Installed qgis-live skill to {dest}")
         return EXIT_OK
 
-    pipe_name = f"{PIPE_PREFIX}_{args.pid}" if args.pid is not None else args.pipe
+    pipe_name, err_code, err_msg = select_pipe(args, os.environ, read_instances(), list_pipes())
+    if err_code != EXIT_OK:
+        print(err_msg, file=sys.stderr)
+        return err_code
 
     if args.wait:
         try:

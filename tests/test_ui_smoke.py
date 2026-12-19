@@ -45,6 +45,14 @@ class PluginSmokeTest(unittest.TestCase):
 
     def setUp(self):
         QSettings().clear()
+        self._reg_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._reg_tmp.cleanup)
+        reg_patch = patch("qgis_code.core.instances.registry_dir", return_value=Path(self._reg_tmp.name))
+        reg_patch.start()
+        self.addCleanup(reg_patch.stop)
+        pipes_patch = patch("qgis_code.plugin.list_pipes", return_value=[])
+        pipes_patch.start()
+        self.addCleanup(pipes_patch.stop)
         self.iface = MagicMock()
         self.iface.mainWindow.return_value = self.window
         self.iface.statusBar.return_value = self.window.statusBar()
@@ -76,18 +84,29 @@ class PluginSmokeTest(unittest.TestCase):
         self.assertIsNone(plugin.provider)
 
     def test_external_control_updates_status_label(self):
+        from qgis_code.core.instances import read_instances
+        from qgis_code.core.remote import PIPE_NAME
         from qgis_code.plugin import QgisCodePlugin
 
         plugin = QgisCodePlugin(self.iface)
         plugin.initGui()
+        pid = os.getpid()
+        expected_pipe = f"{PIPE_NAME}_{pid}"
         try:
             with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
                 mock_server = mock_server_cls.return_value
+                mock_server.name = expected_pipe
                 mock_server.start.return_value = True
                 plugin.set_external_control(True)
-                self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
+                self.assertEqual(mock_server_cls.call_args.kwargs["name"], expected_pipe)
+                self.assertEqual(plugin.status_label.text(), f"QGIS_code: ON (pid {pid})")
+                entries = read_instances(self._reg_tmp.name)
+                self.assertEqual(len(entries), 1)
+                self.assertEqual(entries[0]["pid"], pid)
+                self.assertEqual(entries[0]["pipe"], expected_pipe)
                 plugin.set_external_control(False)
                 self.assertEqual(plugin.status_label.text(), "QGIS_code: OFF")
+                self.assertEqual(read_instances(self._reg_tmp.name), [])
         finally:
             plugin.unload()
 
@@ -199,15 +218,16 @@ class PluginSmokeTest(unittest.TestCase):
 
         plugin = QgisCodePlugin(self.iface)
         plugin.initGui()
+        pid = os.getpid()
         try:
             with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
                 mock_server_cls.return_value.start.return_value = True
                 plugin.set_external_control(True)
-                self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
+                self.assertEqual(plugin.status_label.text(), f"QGIS_code: ON (pid {pid})")
                 plugin._on_remote_state("busy")
-                self.assertEqual(plugin.status_label.text(), "QGIS_code: Busy")
+                self.assertEqual(plugin.status_label.text(), f"QGIS_code: Busy (pid {pid})")
                 plugin._on_remote_state("idle")
-                self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
+                self.assertEqual(plugin.status_label.text(), f"QGIS_code: ON (pid {pid})")
         finally:
             plugin.unload()
 

@@ -1,5 +1,6 @@
 """QGIS plugin entry point for QGIS_code."""
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from qgis.core import QgsApplication, QgsProcessingUtils, QgsProject
@@ -7,6 +8,7 @@ from qgis.PyQt.QtCore import QSettings, QSignalBlocker
 from qgis.PyQt.QtWidgets import QAction, QInputDialog, QLabel, QMessageBox
 
 from .core.constants import DEFAULT_TIMEOUT_SEC
+from .core.instances import list_pipes, prune_stale_instances, remove_instance, write_instance
 from .core.knowledge import Knowledge, default_knowledge_dir
 from .core.processing_provider import QgisCodeProcessingProvider
 from .core.remote import PIPE_NAME, RemoteServer
@@ -39,6 +41,8 @@ class QgisCodePlugin:
         self.restore_action = None
         self.timeout_action = None
         self.status_label = None
+        self._project_signals_connected = False
+        self._started_at = None
 
     def initGui(self):
         provider = QgisCodeProcessingProvider()
@@ -159,37 +163,69 @@ class QgisCodePlugin:
             self.runtime = self._create_runtime()
         else:
             self.runtime.timeout = self._exec_timeout()
+        pid_name = f"{PIPE_NAME}_{os.getpid()}"
         remote = RemoteServer(
-            self.runtime, name=PIPE_NAME, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
+            self.runtime, name=pid_name, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
         )
         if not remote.start():
-            pid_name = f"{PIPE_NAME}_{os.getpid()}"
-            remote = RemoteServer(
-                self.runtime, name=pid_name, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
-            )
-            if not remote.start():
-                self.iface.messageBar().pushMessage(
-                    "QGIS_code", "External control could not start."
-                )
-                return False
             self.iface.messageBar().pushMessage(
-                "QGIS_code", f"External control is on (pipe: {pid_name})."
+                "QGIS_code", "External control could not start."
             )
-        else:
-            self.iface.messageBar().pushMessage("QGIS_code", "External control is on.")
+            return False
         self.remote = remote
+        self._started_at = datetime.now(timezone.utc).isoformat()
+        prune_stale_instances(list_pipes())
+        self._refresh_registry()
+        self._connect_project_signals()
+        self.iface.messageBar().pushMessage(
+            "QGIS_code", f"External control is on (pipe: {pid_name})."
+        )
         return True
+
+    def _refresh_registry(self, *_args):
+        if self.remote is None:
+            return
+        proj = QgsProject.instance()
+        write_instance(
+            os.getpid(),
+            self.remote.name,
+            project_path=proj.fileName() or "",
+            project_title=proj.title() or "",
+            started=self._started_at,
+        )
+
+    def _connect_project_signals(self):
+        if self._project_signals_connected:
+            return
+        proj = QgsProject.instance()
+        for sig in (proj.fileNameChanged, proj.readProject, proj.cleared, proj.projectSaved):
+            sig.connect(self._refresh_registry)
+        self._project_signals_connected = True
+
+    def _disconnect_project_signals(self):
+        if not self._project_signals_connected:
+            return
+        proj = QgsProject.instance()
+        for sig in (proj.fileNameChanged, proj.readProject, proj.cleared, proj.projectSaved):
+            try:
+                sig.disconnect(self._refresh_registry)
+            except (TypeError, RuntimeError):
+                pass
+        self._project_signals_connected = False
 
     def _on_remote_state(self, state):
         if self.status_label is None:
             return
         if state == "busy":
-            self.status_label.setText("QGIS_code: Busy")
+            self.status_label.setText(f"QGIS_code: Busy (pid {os.getpid()})")
             QgsApplication.processEvents()
         else:
             self._update_status()
 
     def _stop_remote(self):
+        self._disconnect_project_signals()
+        remove_instance(os.getpid())
+        self._started_at = None
         if self.remote is not None:
             self.remote.stop()
             self.remote = None
@@ -198,7 +234,8 @@ class QgisCodePlugin:
 
     def _update_status(self):
         if self.status_label is not None:
-            self.status_label.setText("QGIS_code: ON" if self.remote is not None else "QGIS_code: OFF")
+            text = f"QGIS_code: ON (pid {os.getpid()})" if self.remote is not None else "QGIS_code: OFF"
+            self.status_label.setText(text)
 
     def unload(self):
         self._stop_remote()  # the setting is kept, so it comes back after a reload

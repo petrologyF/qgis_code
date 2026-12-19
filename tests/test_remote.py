@@ -235,6 +235,45 @@ class RemoteServerTest(unittest.TestCase):
         self.assertEqual(code_t, 3)
         self.assertIn("Timed out", err_t)
 
+    def test_two_servers_on_different_names_answer_independently(self):
+        from qgis_code.core.remote import RemoteServer
+
+        runtime_a = MagicMock()
+        runtime_a.open_edit_layers.return_value = []
+        runtime_a.execute.return_value = (True, "from_a")
+        runtime_b = MagicMock()
+        runtime_b.open_edit_layers.return_value = []
+        runtime_b.execute.return_value = (True, "from_b")
+
+        name_a = f"qgis_code_test_a_{os.getpid()}"
+        name_b = f"qgis_code_test_b_{os.getpid()}"
+        srv_a = RemoteServer(runtime_a, name=name_a)
+        srv_b = RemoteServer(runtime_b, name=name_b)
+        self.assertTrue(srv_a.start())
+        self.addCleanup(srv_a.stop)
+        self.assertTrue(srv_b.start())
+        self.addCleanup(srv_b.stop)
+
+        from qgis_code.client.qgis_remote import send
+
+        res = {}
+
+        def _call(pipe, out_key):
+            res[out_key] = send(pipe, f"print({out_key!r})", timeout=5)
+
+        ta = threading.Thread(target=_call, args=(name_a, "a"))
+        tb = threading.Thread(target=_call, args=(name_b, "b"))
+        ta.start()
+        tb.start()
+        end = time.time() + 10
+        while (ta.is_alive() or tb.is_alive()) and time.time() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        ta.join(timeout=1)
+        tb.join(timeout=1)
+        self.assertEqual(res["a"]["output"], "from_a")
+        self.assertEqual(res["b"]["output"], "from_b")
+
 
 class SocketPathTest(unittest.TestCase):
     def test_socket_path_defaults_and_tmpdir(self):

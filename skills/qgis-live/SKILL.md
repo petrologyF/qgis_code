@@ -51,10 +51,11 @@ EOF
 | `--json` | Print the raw reply JSON `{ok, output, snapshot}` |
 | `--auto-restore` | Restore the pre-run snapshot if the script fails |
 | `--timeout S` | Reply timeout in seconds (default 130) |
-| `--list` | List active QGIS_code pipes and exit |
-| `--pid PID` | Target one QGIS process when several run |
+| `--list` | List active QGIS_code instances and exit (combine with `--json` for JSON) |
+| `--pid PID` | Target a specific QGIS process PID |
+| `--project TEXT` | Target the QGIS window whose project path or title matches TEXT |
 
-Exit codes: `0` ok, `1` script failed (or unreadable script, oversized request), `2` QGIS unreachable, `3` timeout. Requests over 1,000,000 bytes are rejected.
+Exit codes: `0` ok, `1` script failed (or unreadable script, oversized request), `2` QGIS unreachable, `3` timeout, `4` ambiguous (multiple QGIS windows running). Requests over 1,000,000 bytes are rejected.
 
 ### Names in executed code
 No import needed; each run gets a fresh namespace and only `print` output returns.
@@ -83,8 +84,13 @@ No import needed; each run gets a fresh namespace and only `print` output return
 - A second run while one executes returns `QGIS is still running the previous script.`; wait and retry.
 - Pre-flight rejects syntax errors, hidden characters, and unknown layer names before running.
 
+## Several QGIS windows
+- Each QGIS window listens on `qgis_code_remote_<pid>`. When one window is open, the client selects it automatically.
+- When several windows are open, automatic selection stops without running anything and exits with code `4`, printing a table of `PID`, `TITLE`, and `PROJECT` to stderr.
+- List running windows: `--list` (tab-separated `pid`, `project_title`, `project_path`, `pipe`) or `--list --json`.
+- Target one window with `--project TEXT` (exact path or case-insensitive title/filename match), `--pid PID`, or environment pins `QGIS_REMOTE_PID` / `QGIS_REMOTE_PIPE` (priority: `--pid` > `QGIS_REMOTE_PIPE` > `QGIS_REMOTE_PID` > `--project` > auto).
+
 ## Edge Cases
-- Several QGIS windows: only the first holds the default pipe; use `--list` and `--pid`.
 - Non-ASCII output is UTF-8; the client reconfigures stdout. In PowerShell 5.1, run `chcp 65001` if text garbles.
 - `--preview` with no code and no `-` does not read stdin.
 
