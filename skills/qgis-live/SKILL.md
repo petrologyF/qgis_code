@@ -10,7 +10,7 @@ description: Runs PyQGIS in the user's open QGIS window through the QGIS_code pl
 - Do not use for analysis without a running QGIS.
 
 ## Workflow
-1. **Connect**: QGIS must run with **Plugins > QGIS_code > Allow external control** checked. Done: `--list` prints a `qgis_code_remote*` pipe, or the first run exits `0` (exit `2` = unreachable; ask the user to check the setting).
+1. **Connect**: QGIS must run with **Plugins > QGIS_code > Allow external control** checked. Done: `--list` prints a `qgis_code_remote_<pid>` pipe, or the first run exits `0` (exit `2` = unreachable; ask the user to check the setting).
 2. **Run code on stdin**: one call per task. Done: exit `0` and the printed output answers the question.
 3. **Inspect and change in one run** when the targets are known (names from an earlier `summary()` or the user). Print counts, extent, and `isValid()` at the end. Run `summary()` first only when targets are unknown.
 4. **Check the picture** only when appearance matters: add `--preview`, then open the printed PNG. Done: image checked.
@@ -22,7 +22,7 @@ The client is `client/qgis_remote.py` inside the plugin directory. Set `QGIS_PLU
 - Linux: `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/qgis_code`
 - macOS: `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/qgis_code`
 
-If `qgis-remote` is installed (`pipx install git+https://github.com/petrologyF/qgis_code`), use `qgis-remote` directly instead of `python "<plugin_dir>/client/qgis_remote.py"`, and run `qgis-remote --install-skill` to install or update this skill. The client uses only the standard library and connects over a named pipe (`\\.\pipe\qgis_code_remote`) on Windows or a Unix domain socket (`$TMPDIR/qgis_code_remote` / `/tmp/qgis_code_remote`) on macOS and Linux.
+If `qgis-remote` is installed (`pipx install git+https://github.com/petrologyF/qgis_code`), use `qgis-remote` directly instead of `python "<plugin_dir>/client/qgis_remote.py"`, and run `qgis-remote --install-skill` to install or update this skill. The client uses only the standard library and connects over a per-process named pipe (`\\.\pipe\qgis_code_remote_<pid>`) on Windows or a Unix domain socket (`$TMPDIR/qgis_code_remote_<pid>`, `/tmp` if `TMPDIR` is unset) on macOS and Linux, where `<pid>` is the QGIS process ID.
 
 PowerShell (here-string piped; the closing `'@` sits at column 0):
 
@@ -70,6 +70,12 @@ No import needed; each run gets a fresh namespace and only `print` output return
 - Memory: `remember(fact)`, `forget(text)`, `skill(name)`, `save_skill(name, description, body)`.
 - Algorithms: `qgis_code:project_state` (`['STATE']` JSON), `qgis_code:validate_layer` (`['REPORT']` JSON), `qgis_code:prepare_metric_layer` (`INPUT`, `TARGET_CRS`, `FIX_GEOMETRIES`, `OUTPUT`), `qgis_code:download_file` (`URL`, `OUTPUT`).
 
+### Several QGIS windows
+- Each QGIS window listens on its own pipe or socket `qgis_code_remote_<pid>`. When one window is open, the client selects it automatically.
+- When several windows are open, automatic selection stops without running anything and exits with code `4`, printing a table of `PID`, `TITLE`, and `PROJECT` to stderr.
+- List running windows: `--list` (tab-separated `pid`, `project_title`, `project_path`, `pipe`) or `--list --json`.
+- Target one window with `--project TEXT` (exact path or case-insensitive title/filename match), `--pid PID`, or environment pins `QGIS_REMOTE_PID` / `QGIS_REMOTE_PIPE` (priority: `--pid` > `QGIS_REMOTE_PIPE` > `QGIS_REMOTE_PID` > `--project` > auto).
+
 ## Rules
 - Print counts and a few rows, never whole attribute tables.
 - Ask the user before removing layers, overwriting data files, or saving the project.
@@ -83,12 +89,6 @@ No import needed; each run gets a fresh namespace and only `print` output return
 - Safe mode (**Plugins > QGIS_code > Safe mode**) rejects code that touches OS, subprocess, network, or files with `Blocked by safe mode`. Ask the user to turn it off; never work around it.
 - A second run while one executes returns `QGIS is still running the previous script.`; wait and retry.
 - Pre-flight rejects syntax errors, hidden characters, and unknown layer names before running.
-
-## Several QGIS windows
-- Each QGIS window listens on `qgis_code_remote_<pid>`. When one window is open, the client selects it automatically.
-- When several windows are open, automatic selection stops without running anything and exits with code `4`, printing a table of `PID`, `TITLE`, and `PROJECT` to stderr.
-- List running windows: `--list` (tab-separated `pid`, `project_title`, `project_path`, `pipe`) or `--list --json`.
-- Target one window with `--project TEXT` (exact path or case-insensitive title/filename match), `--pid PID`, or environment pins `QGIS_REMOTE_PID` / `QGIS_REMOTE_PIPE` (priority: `--pid` > `QGIS_REMOTE_PIPE` > `QGIS_REMOTE_PID` > `--project` > auto).
 
 ## Edge Cases
 - Non-ASCII output is UTF-8; the client reconfigures stdout. In PowerShell 5.1, run `chcp 65001` if text garbles.
