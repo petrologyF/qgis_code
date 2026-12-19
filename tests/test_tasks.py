@@ -37,6 +37,36 @@ class TestTaskTracker(unittest.TestCase):
     def test_unknown_finish_ignored(self):
         TaskTracker().finish("nope", True)
 
+    def test_status_pending_ok_failed_unknown_and_consume(self):
+        tr = TaskTracker()
+        t1 = tr.start("clip")
+        t2 = tr.start("buffer")
+        self.assertEqual(tr.status(t1), {"id": t1, "state": "pending", "text": ""})
+        self.assertEqual(tr.status("missing"), {"id": "missing", "state": "unknown", "text": ""})
+
+        tr.finish(t1, True, "ok text")
+        tr.finish(t2, False, "err text")
+        self.assertEqual(tr.status(t1), {"id": t1, "state": "ok", "text": "ok text"})
+        self.assertEqual(tr.status(t1, consume=True), {"id": t1, "state": "ok", "text": "ok text"})
+        self.assertEqual(tr.status(t1), {"id": t1, "state": "unknown", "text": ""})
+        self.assertEqual(tr.status(t2), {"id": t2, "state": "failed", "text": "err text"})
+
+    def test_status_prunes_excess_and_expired_entries(self):
+        from unittest.mock import patch
+
+        tr = TaskTracker()
+        with patch("qgis_code.core.tasks.time.monotonic", return_value=100.0):
+            t_old = tr.start("old")
+            tr.finish(t_old, True, "old")
+        with patch("qgis_code.core.tasks.time.monotonic", return_value=3800.0):
+            self.assertEqual(tr.status(t_old)["state"], "unknown")
+
+        for i in range(105):
+            tid = tr.start(f"job{i}")
+            tr.finish(tid, True, f"out{i}")
+        self.assertEqual(tr.status("task2")["state"], "unknown")
+        self.assertEqual(tr.status("task106")["state"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

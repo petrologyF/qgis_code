@@ -192,6 +192,23 @@ class PluginSmokeTest(unittest.TestCase):
         finally:
             plugin2.unload()
 
+    def test_remote_state_updates_status_label_to_busy_and_back(self):
+        from qgis_code.plugin import QgisCodePlugin
+
+        plugin = QgisCodePlugin(self.iface)
+        plugin.initGui()
+        try:
+            with patch("qgis_code.plugin.RemoteServer") as mock_server_cls:
+                mock_server_cls.return_value.start.return_value = True
+                plugin.set_external_control(True)
+                self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
+                plugin._on_remote_state("busy")
+                self.assertEqual(plugin.status_label.text(), "QGIS_code: Busy")
+                plugin._on_remote_state("idle")
+                self.assertEqual(plugin.status_label.text(), "QGIS_code: ON")
+        finally:
+            plugin.unload()
+
 
 if __name__ == "__main__":
     unittest.main()

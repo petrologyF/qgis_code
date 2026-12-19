@@ -12,8 +12,11 @@ Exit code: 0 success, 1 the script failed, 2 QGIS could not be reached.
 import argparse
 import json
 import os
+import shutil
 import sys
 import threading
+import time
+from pathlib import Path
 
 EXIT_OK = 0
 EXIT_SCRIPT_FAILED = 1
@@ -36,7 +39,13 @@ def list_pipes():
 def parse_args():
     parser = argparse.ArgumentParser(description="Run PyQGIS code in the open QGIS window.")
     parser.add_argument("script", nargs="?", help="UTF-8 Python file; '-' or omitted reads stdin")
-    parser.add_argument("--preview", action="store_true", help="save a 500 px map image and print its path")
+    parser.add_argument("--preview", action="store_true", help="save a map image and print its path")
+    parser.add_argument("--preview-width", type=int, default=500, help="max width in px for --preview (default: 500)")
+    parser.add_argument("--preview-out", help="copy the resulting preview PNG to PATH and print PATH")
+    parser.add_argument("--wait", metavar="TID", help="poll background task TID until it finishes")
+    parser.add_argument("--wait-interval", type=float, default=1.0, help="polling interval in seconds for --wait")
+    parser.add_argument("--json", action="store_true", help="print the raw reply JSON")
+    parser.add_argument("--auto-restore", action="store_true", help="restore snapshot if the script fails")
     parser.add_argument("--list", action="store_true", help="list active QGIS_code pipes and exit")
     parser.add_argument("--pid", type=int, help="target a specific QGIS process PID")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="reply timeout in seconds")
@@ -63,9 +72,11 @@ def _write_all(pipe, payload):
         view = view[written:]
 
 
-def send(pipe_name, code, preview=False, timeout=DEFAULT_TIMEOUT_SEC):
+def send(pipe_name, code, preview=False, preview_width=500, timeout=DEFAULT_TIMEOUT_SEC):
     """Send the code to QGIS and return its reply. Raise OSError/TimeoutError/ValueError on failure."""
-    payload = (json.dumps({"code": code, "preview": bool(preview)}) + "\n").encode("utf-8")
+    payload = (
+        json.dumps({"code": code, "preview": bool(preview), "preview_width": int(preview_width)}) + "\n"
+    ).encode("utf-8")
     if len(payload) > MAX_REQUEST_BYTES:
         raise ValueError("Request is too large.")
     result = {}
@@ -103,6 +114,66 @@ def send(pipe_name, code, preview=False, timeout=DEFAULT_TIMEOUT_SEC):
     return result["reply"]
 
 
+def _copy_preview_out(output, dest_path):
+    lines = output.splitlines()
+    for idx in range(len(lines) - 1, -1, -1):
+        candidate = lines[idx].strip()
+        if candidate and os.path.isfile(candidate):
+            dest = Path(dest_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(candidate, dest)
+            lines[idx] = str(dest)
+            return "\n".join(lines)
+    return output
+
+
+def _wait_for_task(pipe_name, tid, interval, timeout, as_json=False):
+    deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
+    code = f"import json\nprint(json.dumps(task_status({tid!r}, consume=True)))\n"
+    while True:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(f"Timed out waiting for task '{tid}'.", file=sys.stderr)
+                return EXIT_TIMEOUT
+            req_timeout = remaining
+        else:
+            req_timeout = timeout
+        reply = send(pipe_name, code, timeout=req_timeout)
+        if not reply["ok"]:
+            if as_json:
+                print(json.dumps(reply, ensure_ascii=False))
+            else:
+                print(reply["output"])
+            return EXIT_SCRIPT_FAILED
+        status = json.loads(reply["output"].strip().splitlines()[-1])
+        state = status.get("state")
+        if state != "pending":
+            if as_json:
+                print(json.dumps(status, ensure_ascii=False))
+            else:
+                text = status.get("text", "")
+                if text:
+                    print(text)
+                elif state == "unknown":
+                    print(f"Task '{tid}' is unknown.")
+            return EXIT_OK if state == "ok" else EXIT_SCRIPT_FAILED
+        sleep_for = max(0.05, float(interval))
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(f"Timed out waiting for task '{tid}'.", file=sys.stderr)
+                return EXIT_TIMEOUT
+            sleep_for = min(sleep_for, remaining)
+        time.sleep(sleep_for)
+
+
+def _auto_restore(pipe_name, snapshot, timeout, to_stderr=False):
+    reply = send(pipe_name, f"print(restore_snapshot({snapshot!r}))\n", timeout=timeout)
+    stream = sys.stderr if to_stderr else sys.stdout
+    print(f"[Auto-restored snapshot] {reply.get('output', '')}".strip(), file=stream)
+
+
 def main():
     args = parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -116,6 +187,21 @@ def main():
         return EXIT_OK
 
     pipe_name = f"{PIPE_PREFIX}_{args.pid}" if args.pid is not None else args.pipe
+
+    if args.wait:
+        try:
+            return _wait_for_task(pipe_name, args.wait, args.wait_interval, args.timeout, as_json=args.json)
+        except TimeoutError as exc:
+            print(str(exc), file=sys.stderr)
+            return EXIT_TIMEOUT
+        except OSError as exc:
+            print(
+                f"Cannot reach QGIS ({exc}). Start QGIS and turn on "
+                "Plugins > QGIS_code > Allow external control.",
+                file=sys.stderr,
+            )
+            return EXIT_UNREACHABLE
+
     try:
         code = read_code(args.script, args.preview)
     except (UnicodeDecodeError, OSError) as exc:
@@ -123,7 +209,13 @@ def main():
         return EXIT_SCRIPT_FAILED
 
     try:
-        reply = send(pipe_name, code, preview=args.preview, timeout=args.timeout)
+        reply = send(
+            pipe_name,
+            code,
+            preview=args.preview,
+            preview_width=args.preview_width,
+            timeout=args.timeout,
+        )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_SCRIPT_FAILED
@@ -138,9 +230,23 @@ def main():
         )
         return EXIT_UNREACHABLE
 
-    print(reply["output"])
-    if reply.get("snapshot"):
-        print(f"[Project snapshot before this run] {reply['snapshot']}")
+    output = reply["output"]
+    if args.preview_out and reply["ok"]:
+        output = _copy_preview_out(output, args.preview_out)
+
+    if args.json:
+        print(json.dumps(reply, ensure_ascii=False))
+    else:
+        print(output)
+        if reply.get("snapshot"):
+            print(f"[Project snapshot before this run] {reply['snapshot']}")
+
+    if not reply["ok"] and args.auto_restore and reply.get("snapshot"):
+        try:
+            _auto_restore(pipe_name, reply["snapshot"], args.timeout, to_stderr=args.json)
+        except (OSError, TimeoutError, ValueError) as exc:
+            print(f"[Auto-restore failed] {exc}", file=sys.stderr)
+
     return EXIT_OK if reply["ok"] else EXIT_SCRIPT_FAILED
 
 

@@ -173,6 +173,64 @@ class RemoteServerTest(unittest.TestCase):
         self.assertEqual(code2, 0, err2)
         self.assertEqual(self.runtime.execute.call_count, 2)
 
+    def test_preview_width_and_preview_out_and_json(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_png = Path(tmp) / "src.png"
+            src_png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            dest_png = Path(tmp) / "sub" / "copied.png"
+            self.runtime.execute.return_value = (True, str(src_png))
+            self.assertTrue(self.server.start())
+            code, out, err = self.run_client("", "--preview", "--preview-width", "320", "--preview-out", str(dest_png))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out.strip(), str(dest_png))
+            self.assertEqual(dest_png.read_bytes(), b"\x89PNG\r\n\x1a\nfake")
+            self.assertIn("preview_canvas(max_width=320)", self.runtime.execute.call_args[0][0])
+
+            code2, out2, err2 = self.run_client("print(1)\n", "--json")
+            self.assertEqual(code2, 0, err2)
+            parsed = json.loads(out2.strip())
+            self.assertTrue(parsed["ok"])
+
+    def test_auto_restore_and_wait_and_on_state(self):
+        import json
+
+        states = []
+        self.server.on_state = states.append
+        self.runtime.execute.side_effect = [
+            (False, "boom"),
+            (True, "(True, 'Project state restored from snapshot.')"),
+        ]
+        self.assertTrue(self.server.start())
+        code, out, _ = self.run_client("project.removeAllMapLayers()\n", "--auto-restore")
+        self.assertEqual(code, 1)
+        self.assertIn("Auto-restored snapshot", out)
+        self.assertIn("restore_snapshot('snap.qgz')", self.runtime.execute.call_args_list[1][0][0])
+        self.assertEqual(states, ["busy", "idle", "busy", "idle"])
+
+        self.runtime.execute.side_effect = [
+            (True, json.dumps({"id": "task1", "state": "pending", "text": ""})),
+            (True, json.dumps({"id": "task1", "state": "ok", "text": "finished ok"})),
+        ]
+        code_w, out_w, err_w = self.run_client("", "--wait", "task1", "--wait-interval", "0.05")
+        self.assertEqual(code_w, 0, err_w)
+        self.assertEqual(out_w.strip(), "finished ok")
+
+        self.runtime.execute.side_effect = [
+            (True, json.dumps({"id": "task2", "state": "failed", "text": "task err"})),
+        ]
+        code_f, out_f, _ = self.run_client("", "--wait", "task2", "--wait-interval", "0.05")
+        self.assertEqual(code_f, 1)
+        self.assertEqual(out_f.strip(), "task err")
+
+        self.runtime.execute.side_effect = None
+        self.runtime.execute.return_value = (True, json.dumps({"id": "task3", "state": "pending", "text": ""}))
+        code_t, _, err_t = self.run_client("", "--wait", "task3", "--wait-interval", "0.05", "--timeout", "0.1")
+        self.assertEqual(code_t, 3)
+        self.assertIn("Timed out", err_t)
+
 
 if __name__ == "__main__":
     unittest.main()

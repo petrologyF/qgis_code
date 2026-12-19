@@ -3,7 +3,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -152,6 +152,133 @@ class SummaryTest(unittest.TestCase):
             finally:
                 if snap and os.path.exists(snap):
                     os.remove(snap)
+
+    def test_summary_compact_and_single_layer_detail(self):
+        from qgis_code.core.runtime import QgisRuntime
+
+        layer = QgsVectorLayer("Point?crs=EPSG:6676&field=name:string&field=dip:double", "露頭", "memory")
+        QgsProject.instance().addMapLayer(layer)
+        rt = QgisRuntime(None)
+        ok, out_default = rt.execute("summary()")
+        self.assertTrue(ok, out_default)
+        self.assertIn("provider=memory", out_default)
+        self.assertIn("source=", out_default)
+
+        ok, out_compact = rt.execute("summary(compact=True)")
+        self.assertTrue(ok, out_compact)
+        self.assertIn("露頭", out_compact)
+        self.assertNotIn("fields=", out_compact)
+        self.assertNotIn("provider=", out_compact)
+
+        ok, out_single = rt.execute("summary(layer='露頭')")
+        self.assertTrue(ok, out_single)
+        for token in ("layer=露頭", "provider=memory", "editable=False", "fields=name:string, dip:double"):
+            self.assertIn(token, out_single)
+
+    def test_preview_canvas_width_height_and_layout_max_width(self):
+        from qgis.core import QgsPrintLayout
+        from qgis_code.core.runtime import QgisRuntime
+
+        iface = MagicMock()
+        iface.mapCanvas.return_value.saveAsImage.side_effect = lambda p: QImage(
+            1200, 800, QImage.Format.Format_RGB32
+        ).save(p, "PNG")
+        rt = QgisRuntime(iface)
+        path = rt.preview_canvas(width=320, height=240)
+        try:
+            img = QImage(path)
+            self.assertEqual((img.width(), img.height()), (320, 240))
+        finally:
+            os.remove(path)
+
+        layout = QgsPrintLayout(QgsProject.instance())
+        layout.initializeDefaults()
+        layout.setName("MapLayout")
+        QgsProject.instance().layoutManager().addLayout(layout)
+        lpath = rt.preview_layout("MapLayout", dpi=100, max_width=400)
+        try:
+            self.assertLessEqual(QImage(lpath).width(), 400)
+        finally:
+            os.remove(lpath)
+
+    def test_namespace_helpers_and_temp_raster_warning(self):
+        import tempfile
+        from qgis.core import (
+            QgsCategorizedSymbolRenderer,
+            QgsFeature,
+            QgsGeometry,
+            QgsGraduatedSymbolRenderer,
+            QgsPrintLayout,
+            QgsRasterLayer,
+        )
+        from qgis_code.core.runtime import QgisRuntime
+
+        rt = QgisRuntime(MagicMock())
+        with self.assertRaises(ValueError):
+            rt.save_project_safe()
+
+        layer = QgsVectorLayer("Point?crs=EPSG:4326&field=cat:string&field=val:double", "pts", "memory")
+        feats = []
+        for c, v in [("A", 1.0), ("B", 2.0), ("C", 3.0)]:
+            f = QgsFeature(layer.fields())
+            f.setAttributes([c, v])
+            f.setGeometry(QgsGeometry.fromWkt("POINT(139 35)"))
+            feats.append(f)
+        layer.dataProvider().addFeatures(feats)
+        QgsProject.instance().addMapLayer(layer)
+
+        ok, out = rt.execute(
+            "r1 = style_categorized('pts', 'cat')\n"
+            "r2 = style_graduated('pts', 'val', classes=2, mode='equal')\n"
+            "print(type(r1).__name__, type(r2).__name__, utm_epsg(139.7, 35.6))"
+        )
+        self.assertTrue(ok, out)
+        self.assertIn("QgsCategorizedSymbolRenderer", out)
+        self.assertIn("QgsGraduatedSymbolRenderer", out)
+        self.assertIn("32654", out)
+        self.assertIsInstance(layer.renderer(), QgsGraduatedSymbolRenderer)
+
+        layout = QgsPrintLayout(QgsProject.instance())
+        layout.initializeDefaults()
+        layout.setName("ExportLayout")
+        QgsProject.instance().layoutManager().addLayout(layout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj_path = Path(tmp) / "saved.qgz"
+            png_path = Path(tmp) / "out.png"
+            ok, out = rt.execute(
+                f"print(save_project_safe({str(proj_path)!r}))\n"
+                f"print(export_layout('ExportLayout', {str(png_path)!r}, dpi=72))"
+            )
+            self.assertTrue(ok, out)
+            self.assertTrue(proj_path.is_file())
+            self.assertTrue(png_path.is_file())
+
+            snap = rt.take_snapshot()
+            try:
+                QgsProject.instance().removeAllMapLayers()
+                ok_r, out_r = rt.execute("print(restore_snapshot())")
+                self.assertTrue(ok_r, out_r)
+                self.assertIn("Project state restored", out_r)
+            finally:
+                if snap and os.path.exists(snap):
+                    os.remove(snap)
+                QgsProject.instance().removeAllMapLayers()  # release the GeoPackage before the temp dir goes
+
+        # Temporary raster warning
+        fd, tif_path = tempfile.mkstemp(suffix=".tif")
+        os.close(fd)
+        try:
+            with patch.object(QgsRasterLayer, "isValid", return_value=True):
+                ok_rst, out_rst = rt.execute(
+                    f"r = qgis.core.QgsRasterLayer({tif_path!r}, 'tmp_dem', 'gdal')\n"
+                    "project.addMapLayer(r)\n"
+                )
+            self.assertTrue(ok_rst, out_rst)
+            self.assertIn("Temporary raster layer(s) not persisted", out_rst)
+        finally:
+            if os.path.exists(tif_path):
+                os.remove(tif_path)
 
 
 if __name__ == "__main__":

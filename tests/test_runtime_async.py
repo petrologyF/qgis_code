@@ -79,6 +79,23 @@ class RuntimeAsyncTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("timed out", out)
 
+    def test_run_async_prints_tid_and_task_status_works_in_namespace(self):
+        layer = QgsVectorLayer("Point?crs=EPSG:3857", "pts", "memory")
+        feat = QgsFeature()
+        feat.setGeometry(QgsGeometry.fromWkt("POINT(0 0)"))
+        layer.dataProvider().addFeatures([feat])
+        QgsProject.instance().addMapLayer(layer)
+        ok, out = self.runtime.execute(
+            "tid = run_async('native:buffer', {'INPUT': layer('pts'), 'DISTANCE': 5, 'OUTPUT': 'TEMPORARY_OUTPUT'})\n"
+            "print('STATUS', task_status(tid)['state'])"
+        )
+        self.assertTrue(ok, out)
+        self.assertIn("task1", out)
+        self.assertIn("STATUS", out)
+        self._pump(lambda: self.runtime.tasks.status("task1")["state"] == "ok")
+        res = self.runtime.tasks.status("task1", consume=True)
+        self.assertEqual(res["state"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,6 +44,35 @@ def _fmt_extent(rect):
     return [round(rect.xMinimum(), 6), round(rect.yMinimum(), 6), round(rect.xMaximum(), 6), round(rect.yMaximum(), 6)]
 
 
+def collect_layer_info(layer, node=None, max_fields=_MAX_STATE_FIELDS):
+    """Return a JSON-serializable metadata dict for a map layer."""
+    crs = layer.crs()
+    crs_auth = crs.authid() if crs.isValid() else ""
+    info = {
+        "id": layer.id(),
+        "name": layer.name(),
+        "type": layer.type().name if hasattr(layer.type(), "name") else str(layer.type()),
+        "provider": layer.providerType() if hasattr(layer, "providerType") else "",
+        "crs": crs_auth,
+        "is_geographic": bool(crs.isValid() and crs.isGeographic()),
+        "visible": bool(node.isVisible()) if node is not None else True,
+        "extent": _fmt_extent(layer.extent()),
+        "source": layer.source(),
+    }
+    if hasattr(layer, "wkbType"):
+        info["geometry"] = QgsWkbTypes.displayString(layer.wkbType())
+    if hasattr(layer, "fields"):
+        fields = list(layer.fields())
+        info["fields"] = [f"{f.name()}:{f.typeName()}" for f in fields[:max_fields]]
+        if len(fields) > max_fields:
+            info["fields_truncated"] = len(fields) - max_fields
+    if hasattr(layer, "selectedFeatureCount"):
+        info["selected_count"] = layer.selectedFeatureCount()
+    if hasattr(layer, "featureCount") and info["provider"] in _COUNTABLE_PROVIDERS:
+        info["feature_count"] = layer.featureCount()
+    return info
+
+
 class ProjectStateAlgorithm(QgsProcessingAlgorithm):
     def name(self):
         return "project_state"
@@ -65,32 +94,8 @@ class ProjectStateAlgorithm(QgsProcessingAlgorithm):
 
         layers = []
         for layer_id, layer in project.mapLayers().items():
-            crs = layer.crs()
-            crs_auth = crs.authid() if crs.isValid() else ""
             node = root.findLayer(layer_id) if root is not None else None
-            info = {
-                "id": layer_id,
-                "name": layer.name(),
-                "type": layer.type().name if hasattr(layer.type(), "name") else str(layer.type()),
-                "provider": layer.providerType() if hasattr(layer, "providerType") else "",
-                "crs": crs_auth,
-                "is_geographic": bool(crs.isValid() and crs.isGeographic()),
-                "visible": bool(node.isVisible()) if node is not None else True,
-                "extent": _fmt_extent(layer.extent()),
-                "source": layer.source(),
-            }
-            if hasattr(layer, "wkbType"):
-                info["geometry"] = QgsWkbTypes.displayString(layer.wkbType())
-            if hasattr(layer, "fields"):
-                fields = list(layer.fields())
-                info["fields"] = [f"{f.name()}:{f.typeName()}" for f in fields[:_MAX_STATE_FIELDS]]
-                if len(fields) > _MAX_STATE_FIELDS:
-                    info["fields_truncated"] = len(fields) - _MAX_STATE_FIELDS
-            if hasattr(layer, "selectedFeatureCount"):
-                info["selected_count"] = layer.selectedFeatureCount()
-            if hasattr(layer, "featureCount") and info["provider"] in _COUNTABLE_PROVIDERS:
-                info["feature_count"] = layer.featureCount()
-            layers.append(info)
+            layers.append(collect_layer_info(layer, node=node))
 
         layouts = [lt.name() for lt in project.layoutManager().printLayouts()] if project.layoutManager() else []
         state = {

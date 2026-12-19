@@ -8,28 +8,38 @@ The server runs any code it receives, so it is off until the user enables it.
 """
 import json
 
+from qgis.core import Qgis, QgsMessageLog
 from qgis.PyQt.QtNetwork import QLocalServer, QLocalSocket
 
 from .safety import classify_mutation_risk, classify_security_risk
 
 PIPE_NAME = "qgis_code_remote"
 _MAX_REQUEST_BYTES = 1_000_000
+_DEFAULT_PREVIEW_WIDTH = 500
 
 
 def _parse_request(request):
-    """Extract (code, preview) from one request line."""
+    """Extract (code, preview, preview_width) from one request line."""
     payload = json.loads(request.decode("utf-8"))
     code = payload["code"]
     if not isinstance(code, str):
         raise TypeError("code must be a string")
-    return code, bool(payload.get("preview", False))
+    preview = bool(payload.get("preview", False))
+    raw_width = payload.get("preview_width", _DEFAULT_PREVIEW_WIDTH)
+    if isinstance(raw_width, bool):
+        raise TypeError("preview_width must be an integer")
+    preview_width = int(raw_width)
+    if preview_width <= 0:
+        raise ValueError("preview_width must be positive")
+    return code, preview, preview_width
 
 
 class RemoteServer:
-    def __init__(self, runtime, name=PIPE_NAME, safe_mode=False):
+    def __init__(self, runtime, name=PIPE_NAME, safe_mode=False, on_state=None):
         self.runtime = runtime
         self.name = name
         self.safe_mode = safe_mode
+        self.on_state = on_state
         self._server = None
         self._busy = False
         self._sockets = set()
@@ -96,17 +106,34 @@ class RemoteServer:
         request = bytes(buf)
         buf.clear()
         try:
-            code, preview = _parse_request(request)
+            code, preview, preview_width = _parse_request(request)
         except (ValueError, KeyError, TypeError) as exc:
             self._rejected.add(sock)
             self._reply(sock, False, f"Bad request: {exc}", abort=True)
             return
-        self._run(sock, code, preview=preview)
+        self._run(sock, code, preview=preview, preview_width=preview_width)
 
     def _is_safe_mode(self):
         return bool(self.safe_mode()) if callable(self.safe_mode) else bool(self.safe_mode)
 
-    def _run(self, sock, code, preview=False):
+    def _notify_state(self, state):
+        if self.on_state is not None:
+            try:
+                self.on_state(state)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _log_run(code, ok):
+        snippet = " ".join(code.strip().splitlines())[:200] or "<preview>"
+        status = "ok" if ok else "fail"
+        level = Qgis.Info if ok else Qgis.Warning
+        try:
+            QgsMessageLog.logMessage(f"[{status}] {snippet}", "QGIS_code", level)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _run(self, sock, code, preview=False, preview_width=_DEFAULT_PREVIEW_WIDTH):
         # Executed code may spin the event loop; do not start a second script inside the first.
         if self._busy:
             self._reply(sock, False, "QGIS is still running the previous script.")
@@ -121,8 +148,10 @@ class RemoteServer:
                 )
                 return
         self._busy = True
+        self._notify_state("busy")
         snapshot = ""
         warning = ""
+        ok = False
         try:
             snapshot, warning = self._snapshot_if_risky(code)
             if code.strip() or not preview:
@@ -131,7 +160,7 @@ class RemoteServer:
                 ok, output = True, ""
             if preview and ok:
                 p_ok, p_out = self.runtime.execute(
-                    "canvas.waitWhileRendering()\nprint(preview_canvas(max_width=500))\n"
+                    f"canvas.waitWhileRendering()\nprint(preview_canvas(max_width={int(preview_width)}))\n"
                 )
                 ok = ok and p_ok
                 output = (output + "\n" + p_out).strip() if output else p_out
@@ -141,6 +170,8 @@ class RemoteServer:
             ok, output = False, f"QGIS could not run the script: {exc}"
         finally:
             self._busy = False
+            self._notify_state("idle")
+        self._log_run(code, ok)
         self._reply(sock, ok, output, snapshot)
 
     def _snapshot_if_risky(self, code):

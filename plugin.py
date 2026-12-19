@@ -128,10 +128,14 @@ class QgisCodePlugin:
             return True
         if self.runtime is None:
             self.runtime = self._create_runtime()
-        remote = RemoteServer(self.runtime, name=PIPE_NAME, safe_mode=self._is_safe_mode())
+        remote = RemoteServer(
+            self.runtime, name=PIPE_NAME, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
+        )
         if not remote.start():
             pid_name = f"{PIPE_NAME}_{os.getpid()}"
-            remote = RemoteServer(self.runtime, name=pid_name, safe_mode=self._is_safe_mode())
+            remote = RemoteServer(
+                self.runtime, name=pid_name, safe_mode=self._is_safe_mode(), on_state=self._on_remote_state
+            )
             if not remote.start():
                 self.iface.messageBar().pushMessage(
                     "QGIS_code", "External control could not start."
@@ -144,6 +148,15 @@ class QgisCodePlugin:
             self.iface.messageBar().pushMessage("QGIS_code", "External control is on.")
         self.remote = remote
         return True
+
+    def _on_remote_state(self, state):
+        if self.status_label is None:
+            return
+        if state == "busy":
+            self.status_label.setText("QGIS_code: Busy")
+            QgsApplication.processEvents()
+        else:
+            self._update_status()
 
     def _stop_remote(self):
         if self.remote is not None:
