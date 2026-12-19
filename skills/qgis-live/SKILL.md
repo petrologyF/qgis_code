@@ -56,8 +56,8 @@ EOF
 | `--preview` | After the run, save the canvas PNG and print its path and size `(WxH)` (alone: no code, preview only) |
 | `--preview-width N` | Max preview width in px (default 500) |
 | `--preview-out PATH` | Copy the preview PNG to PATH and print PATH |
-| `--preview-extent XMIN,YMIN,XMAX,YMAX` | Render this extent (project CRS) instead of the canvas view; the canvas itself is not changed |
-| `--preview-layer NAME` | Render zoomed to the layer's extent (name or id); cannot be combined with `--preview-extent` |
+| `--preview-extent=XMIN,YMIN,XMAX,YMAX` | Use `=` (a leading minus breaks the space form). Needs `--preview`. Render this extent (project CRS) instead of the canvas view; the canvas itself is not changed |
+| `--preview-layer NAME` | Needs `--preview`. Render zoomed to the layer's extent (name or id); cannot be combined with `--preview-extent` |
 | `--wait TID` | Poll background task TID until done (`--wait-interval` s, default 1) |
 | `--json` | Print the raw reply JSON `{ok, output, snapshot}` |
 | `--auto-restore` | Restore the pre-run snapshot if the script fails |
