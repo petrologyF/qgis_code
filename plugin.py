@@ -20,11 +20,8 @@ TIMEOUT_SETTING = "qgis_code/exec_timeout"
 
 
 def _latest_snapshot():
-    dirs = [Path(QgsProcessingUtils.tempFolder())]
-    project_file = QgsProject.instance().fileName()
-    if project_file:
-        dirs.append(Path(project_file).parent)
-    snaps = [p for d in dirs if d.is_dir() for p in d.glob("qgis_code_snap_*.qgz")]
+    temp_dir = Path(QgsProcessingUtils.tempFolder())
+    snaps = list(temp_dir.glob("qgis_code_snap_*.qgz")) if temp_dir.is_dir() else []
     if not snaps:
         return None
     return str(max(snaps, key=lambda p: p.stat().st_mtime))

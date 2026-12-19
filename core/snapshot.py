@@ -48,8 +48,8 @@ def cleanup_temp_files(max_age_sec=TEMP_MAX_AGE_SEC, temp_dir=None, project_dir=
 
 def take_snapshot(project, temp_files=None):
     """Save a temporary .qgz snapshot of the project (without altering fileName/dirty state)."""
-    snap_dir = str(Path(project.fileName()).parent) if project.fileName() else QgsProcessingUtils.tempFolder()
-    fd, path = tempfile.mkstemp(prefix="qgis_code_snap_", suffix=".qgz", dir=snap_dir)
+    # Always the Processing temp folder: never write into the user's (possibly synced) project folder.
+    fd, path = tempfile.mkstemp(prefix="qgis_code_snap_", suffix=".qgz", dir=QgsProcessingUtils.tempFolder())
     os.close(fd)
     orig_name = project.fileName()
     orig_dirty = project.isDirty()

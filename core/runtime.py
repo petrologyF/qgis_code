@@ -93,8 +93,7 @@ class QgisRuntime:
         self._live_tasks = {}
         self._temp_files = []
         self._saving_migrated = False
-        project_file = QgsProject.instance().fileName()
-        cleanup_temp_files(project_dir=Path(project_file).parent if project_file else None)
+        cleanup_temp_files()
         weak_self = weakref.ref(self)
         self._project_saved_slot = lambda: (r := weak_self()) and r._on_project_saved()
         QgsProject.instance().projectSaved.connect(self._project_saved_slot)

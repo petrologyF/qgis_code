@@ -138,7 +138,7 @@ class SummaryTest(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertTrue(fresh.exists())
 
-    def test_take_snapshot_uses_project_dir_when_saved(self):
+    def test_take_snapshot_stays_out_of_the_project_folder(self):
         import tempfile
         from qgis_code.core.runtime import QgisRuntime
 
@@ -148,7 +148,10 @@ class SummaryTest(unittest.TestCase):
             snap = QgisRuntime(None).take_snapshot()
             try:
                 self.assertIsNotNone(snap)
-                self.assertEqual(Path(snap).parent.resolve(), Path(tmp).resolve())
+                from qgis.core import QgsProcessingUtils
+
+                self.assertEqual(Path(snap).parent.resolve(), Path(QgsProcessingUtils.tempFolder()).resolve())
+                self.assertNotEqual(Path(snap).parent.resolve(), Path(tmp).resolve())
             finally:
                 if snap and os.path.exists(snap):
                     os.remove(snap)
