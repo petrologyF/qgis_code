@@ -245,62 +245,110 @@ def _open_mode_is_risky(node, owners):
     return "Opens file with dynamic mode via open()"
 
 
+def _import_security_reasons(node):
+    reasons = []
+    for alias in node.names:
+        if alias.name.split(".")[0] in _RISKY_MODULES:
+            reasons.append(f"Imports {alias.name}")
+        if _is_risky_name(alias.name):
+            reasons.append(f"Imports {alias.name}")
+    return reasons
+
+
+def _import_from_security_reasons(node):
+    if not node.module:
+        return []
+    reasons = []
+    top = node.module.split(".")[0]
+    if top in _RISKY_MODULES:
+        reasons.append(f"Imports from {node.module}")
+    if _is_risky_name(node.module):
+        reasons.append(f"Imports {node.module}")
+    for alias in node.names:
+        if _is_risky_name(alias.name):
+            reasons.append(f"Imports {alias.name}")
+        if alias.name == "*" and top in ({"os"} | _RISKY_MODULES):
+            reasons.append(f"Wildcard import from {node.module}")
+        if top == "os" and node.module == "os" and _is_os_dangerous_attr(alias.name):
+            reasons.append(f"Imports {alias.name} from os")
+    return reasons
+
+
+def _attribute_security_reasons(node, module_aliases):
+    reasons = []
+    for owner in _resolve_dotted_names(node.value, module_aliases):
+        top = owner.split(".")[0]
+        if top == "os" and owner == "os" and _is_os_dangerous_attr(node.attr):
+            reasons.append(f"Executes external command via os.{node.attr}()")
+        elif top == "subprocess" and node.attr in _EXEC_OR_SYS_CALLS:
+            reasons.append(f"Executes external command via subprocess.{node.attr}()")
+        elif top == "builtins" and node.attr in _DANGEROUS_BUILTINS:
+            reasons.append(f"Calls builtins.{node.attr}()")
+    return reasons
+
+
+def _call_security_reasons(node, module_aliases, imported_funcs):
+    reasons = []
+    func = node.func
+    attr = func.attr if isinstance(func, ast.Attribute) else None
+    name = func.id if isinstance(func, ast.Name) else None
+    if name and name in imported_funcs:
+        for top, orig in imported_funcs[name]:
+            if orig == "*" or _is_os_dangerous_attr(orig):
+                reasons.append(f"Calls {orig}() imported from {top}")
+    if name and (name in _DANGEROUS_BUILTINS or _is_risky_name(name)):
+        reasons.append(f"Calls {name}()")
+    if attr and _is_risky_name(attr):
+        reasons.append(f"Calls {attr}()")
+    if attr in _FILE_MUTATING_FUNCS or name in _FILE_MUTATING_FUNCS:
+        reasons.append(f"File mutation via {attr or name}()")
+    if name == "open" or attr == "open":
+        owners = _resolve_dotted_names(func.value, module_aliases) if isinstance(func, ast.Attribute) else set()
+        open_reason = _open_mode_is_risky(node, owners)
+        if open_reason:
+            reasons.append(open_reason)
+    return reasons
+
+
 def _classify_security_risk_tree(tree, module_aliases=None, imported_funcs=None):
     """Return list of security risk reasons (OS, subprocess, network, file deletion/write, dynamic exec)."""
     if module_aliases is None or imported_funcs is None:
         module_aliases, imported_funcs = _collect_aliases(tree)
     reasons = []
-
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] in _RISKY_MODULES:
-                    reasons.append(f"Imports {alias.name}")
-                if _is_risky_name(alias.name):
-                    reasons.append(f"Imports {alias.name}")
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            top = node.module.split(".")[0]
-            if top in _RISKY_MODULES:
-                reasons.append(f"Imports from {node.module}")
-            if _is_risky_name(node.module):
-                reasons.append(f"Imports {node.module}")
-            for alias in node.names:
-                if _is_risky_name(alias.name):
-                    reasons.append(f"Imports {alias.name}")
-                if alias.name == "*" and top in ({"os"} | _RISKY_MODULES):
-                    reasons.append(f"Wildcard import from {node.module}")
-                if top == "os" and node.module == "os" and _is_os_dangerous_attr(alias.name):
-                    reasons.append(f"Imports {alias.name} from os")
+            reasons.extend(_import_security_reasons(node))
+        elif isinstance(node, ast.ImportFrom):
+            reasons.extend(_import_from_security_reasons(node))
         elif isinstance(node, ast.Attribute):
-            owners = _resolve_dotted_names(node.value, module_aliases)
-            for owner in owners:
-                top = owner.split(".")[0]
-                if top == "os" and owner == "os" and _is_os_dangerous_attr(node.attr):
-                    reasons.append(f"Executes external command via os.{node.attr}()")
-                elif top == "subprocess" and node.attr in _EXEC_OR_SYS_CALLS:
-                    reasons.append(f"Executes external command via subprocess.{node.attr}()")
-                elif top == "builtins" and node.attr in _DANGEROUS_BUILTINS:
-                    reasons.append(f"Calls builtins.{node.attr}()")
+            reasons.extend(_attribute_security_reasons(node, module_aliases))
         elif isinstance(node, ast.Call):
-            func = node.func
-            attr = func.attr if isinstance(func, ast.Attribute) else None
-            name = func.id if isinstance(func, ast.Name) else None
-            if name and name in imported_funcs:
-                for top, orig in imported_funcs[name]:
-                    if orig == "*" or _is_os_dangerous_attr(orig):
-                        reasons.append(f"Calls {orig}() imported from {top}")
-            if name and (name in _DANGEROUS_BUILTINS or _is_risky_name(name)):
-                reasons.append(f"Calls {name}()")
-            if attr and _is_risky_name(attr):
-                reasons.append(f"Calls {attr}()")
-            if attr in _FILE_MUTATING_FUNCS or name in _FILE_MUTATING_FUNCS:
-                reasons.append(f"File mutation via {attr or name}()")
-            if name == "open" or attr == "open":
-                owners = _resolve_dotted_names(func.value, module_aliases) if isinstance(func, ast.Attribute) else set()
-                open_reason = _open_mode_is_risky(node, owners)
-                if open_reason:
-                    reasons.append(open_reason)
+            reasons.extend(_call_security_reasons(node, module_aliases, imported_funcs))
+    return reasons
 
+
+def _is_processing_owner(owners):
+    return any(o == "processing" or o.endswith(".processing") for o in owners)
+
+
+def _call_mutation_reasons(node, module_aliases):
+    func = node.func
+    if isinstance(func, ast.Name):
+        return [f"Calls {func.id}()"] if func.id in _SIDE_EFFECT_HELPERS else []
+    if not isinstance(func, ast.Attribute):
+        return []
+    if func.attr in _MUTATING_ATTRS or func.attr == "trigger":
+        return [f"Calls {func.attr}()"]
+    reasons = []
+    owners = _resolve_dotted_names(func.value, module_aliases)
+    is_instance = isinstance(func.value, ast.Call) and getattr(func.value.func, "attr", "") == "instance"
+    if func.attr == "read" and ("project" in owners or is_instance):
+        reasons.append("Opens another project")
+    if func.attr in ("run", "runAndLoadResults") and _is_processing_owner(owners):
+        first = node.args[0] if node.args else None
+        algorithm = first.value if isinstance(first, ast.Constant) else None
+        if algorithm not in _READ_ONLY_ALGORITHMS:
+            reasons.append(f"Runs Processing: {algorithm or 'unknown algorithm'}")
     return reasons
 
 
@@ -309,32 +357,9 @@ def _classify_mutation_risk_tree(tree, module_aliases=None):
     if module_aliases is None:
         module_aliases, _ = _collect_aliases(tree)
     reasons = []
-
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name):
-            if func.id in _SIDE_EFFECT_HELPERS:
-                reasons.append(f"Calls {func.id}()")
-            continue
-        if not isinstance(func, ast.Attribute):
-            continue
-        if func.attr in _MUTATING_ATTRS or func.attr == "trigger":
-            reasons.append(f"Calls {func.attr}()")
-            continue
-        owners = _resolve_dotted_names(func.value, module_aliases)
-        is_instance = isinstance(func.value, ast.Call) and getattr(func.value.func, "attr", "") == "instance"
-        if func.attr == "read" and ("project" in owners or is_instance):
-            reasons.append("Opens another project")
-        if func.attr in ("run", "runAndLoadResults") and any(
-            o == "processing" or o.endswith(".processing") for o in owners
-        ):
-            first = node.args[0] if node.args else None
-            algorithm = first.value if isinstance(first, ast.Constant) else None
-            if algorithm not in _READ_ONLY_ALGORITHMS:
-                reasons.append(f"Runs Processing: {algorithm or 'unknown algorithm'}")
-
+        if isinstance(node, ast.Call):
+            reasons.extend(_call_mutation_reasons(node, module_aliases))
     return reasons
 
 

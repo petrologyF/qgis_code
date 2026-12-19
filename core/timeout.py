@@ -3,7 +3,7 @@ import sys
 import threading
 import time
 
-DEFAULT_TIMEOUT_SEC = 120
+from .constants import DEFAULT_TIMEOUT_SEC
 
 
 class ExecutionTimeout(BaseException):

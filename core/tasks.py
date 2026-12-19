@@ -1,8 +1,10 @@
 """Tracks background (QgsTask) jobs started by generated code (pure Python, no QGIS import)."""
 import time
 
-_FINISHED_TTL_SEC = 3600
-_MAX_FINISHED = 100
+from .constants import (
+    TASK_FINISHED_TTL_SEC as _FINISHED_TTL_SEC,
+    TASK_MAX_FINISHED as _MAX_FINISHED,
+)
 
 
 class TaskTracker:
@@ -64,7 +66,7 @@ class TaskTracker:
             if cancel is not None:
                 try:
                     cancel()
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001 - a failing cancel callback must not block canceling remaining tasks
                     pass
         self._pending.clear()
         self._results.clear()

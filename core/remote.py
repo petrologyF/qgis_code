@@ -11,11 +11,14 @@ import json
 from qgis.core import Qgis, QgsMessageLog
 from qgis.PyQt.QtNetwork import QLocalServer, QLocalSocket
 
+from .constants import (
+    DEFAULT_PREVIEW_WIDTH as _DEFAULT_PREVIEW_WIDTH,
+    LOG_TAG,
+    MAX_REQUEST_BYTES as _MAX_REQUEST_BYTES,
+    PIPE_NAME,
+)
+from .logging_util import log_warning
 from .safety import classify_mutation_risk, classify_security_risk
-
-PIPE_NAME = "qgis_code_remote"
-_MAX_REQUEST_BYTES = 1_000_000
-_DEFAULT_PREVIEW_WIDTH = 500
 
 
 def _parse_request(request):
@@ -68,7 +71,7 @@ class RemoteServer:
                 sock.setParent(None)
                 sock.abort()
             except RuntimeError:
-                pass
+                pass  # Qt socket may already be deleted during shutdown
         self._sockets.clear()
         self._rejected.clear()
         if self._server is not None:
@@ -120,8 +123,8 @@ class RemoteServer:
         if self.on_state is not None:
             try:
                 self.on_state(state)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - callback isolation
+                log_warning(f"on_state callback failed: {exc}")
 
     @staticmethod
     def _log_run(code, ok):
@@ -129,8 +132,8 @@ class RemoteServer:
         status = "ok" if ok else "fail"
         level = Qgis.Info if ok else Qgis.Warning
         try:
-            QgsMessageLog.logMessage(f"[{status}] {snippet}", "QGIS_code", level)
-        except Exception:  # noqa: BLE001
+            QgsMessageLog.logMessage(f"[{status}] {snippet}", LOG_TAG, level)
+        except Exception:  # noqa: BLE001 - QgsMessageLog may be unavailable outside QGIS
             pass
 
     def _run(self, sock, code, preview=False, preview_width=_DEFAULT_PREVIEW_WIDTH):
@@ -195,4 +198,4 @@ class RemoteServer:
             else:
                 sock.disconnectFromServer()
         except RuntimeError:
-            pass
+            pass  # Qt socket may already be disconnected or deleted

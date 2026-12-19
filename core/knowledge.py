@@ -12,8 +12,8 @@ import re
 import tempfile
 from pathlib import Path
 
-MAX_MEMORY_CHARS = 8_000
-MAX_SKILL_CHARS = 20_000
+from .constants import MAX_MEMORY_CHARS, MAX_SKILL_CHARS
+from .logging_util import log_warning
 _NAME_RE = re.compile(r"[^a-z0-9_\-]+")
 
 
@@ -145,6 +145,7 @@ class Knowledge:
         for name in self.skill_names():
             try:
                 index.append({"name": name, "description": self._split(self.skills_dir / f"{name}.md")[0]})
-            except OSError:
+            except OSError as exc:
+                log_warning(f"Failed to read skill '{name}': {exc}")
                 continue
         return index
