@@ -53,9 +53,13 @@ class PluginSmokeTest(unittest.TestCase):
         pipes_patch = patch("qgis_code.plugin.list_pipes", return_value=[])
         pipes_patch.start()
         self.addCleanup(pipes_patch.stop)
-        self.iface = MagicMock()
+        # A strict mock: only the QgisInterface methods the plugin may use. A plain MagicMock
+        # accepts any attribute and hid a call to the non-existent iface.statusBar().
+        self.iface = MagicMock(spec=[
+            "mainWindow", "addPluginToMenu", "removePluginMenu", "messageBar",
+            "mapCanvas", "activeLayer", "layerTreeView",
+        ])
         self.iface.mainWindow.return_value = self.window
-        self.iface.statusBar.return_value = self.window.statusBar()
         registry = QgsApplication.processingRegistry()
         stale = registry.providerById("qgis_code")  # other tests may leave one registered
         if stale is not None:

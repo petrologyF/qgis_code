@@ -75,7 +75,7 @@ class QgisCodePlugin:
         self.iface.addPluginToMenu("QGIS_code", self.timeout_action)
 
         self.status_label = QLabel("QGIS_code: OFF", self.iface.mainWindow())
-        bar = self.iface.statusBar()
+        bar = self._status_bar()
         if bar is not None:
             bar.addPermanentWidget(self.status_label)
 
@@ -102,6 +102,11 @@ class QgisCodePlugin:
         QSettings().setValue(TIMEOUT_SETTING, int(value))
         if self.runtime is not None:
             self.runtime.timeout = int(value)
+
+    def _status_bar(self):
+        # QgisInterface has no statusBar(); the main window does.
+        window = self.iface.mainWindow()
+        return window.statusBar() if window is not None else None
 
     def _create_runtime(self):
         data_dir = default_knowledge_dir()
@@ -242,7 +247,7 @@ class QgisCodePlugin:
         if self.runtime is not None:
             self.runtime.cleanup()
         if self.status_label is not None:
-            bar = self.iface.statusBar()
+            bar = self._status_bar()
             if bar is not None:
                 bar.removeWidget(self.status_label)
             self.status_label.deleteLater()
