@@ -56,8 +56,9 @@ EOF
 | `--preview` | After the run, save the canvas PNG and print its path and size `(WxH)` (alone: no code, preview only) |
 | `--preview-width N` | Max preview width in px (default 500) |
 | `--preview-out PATH` | Copy the preview PNG to PATH and print PATH |
-| `--preview-extent=XMIN,YMIN,XMAX,YMAX` | Use `=` (a leading minus breaks the space form). Needs `--preview`. Render this extent (project CRS) instead of the canvas view; the canvas itself is not changed |
-| `--preview-layer NAME` | Needs `--preview`. Render zoomed to the layer's extent (name or id); cannot be combined with `--preview-extent` |
+| `--preview-extent XMIN,YMIN,XMAX,YMAX` | Implies `--preview`. Render this extent (project CRS) instead of the canvas view; the canvas itself is not changed |
+| `--preview-layer NAME` | Implies `--preview`. Render zoomed to the layer's extent (name or id); cannot be combined with `--preview-extent` |
+| `--preview-layout NAME` | Implies `--preview`. Render the print layout NAME to `layout_<name>.png`; cannot be combined with the two options above |
 | `--wait TID` | Poll background task TID until done (`--wait-interval` s, default 1) |
 | `--json` | Print the raw reply JSON `{ok, output, snapshot}` |
 | `--auto-restore` | Restore the pre-run snapshot if the script fails |
@@ -72,10 +73,11 @@ Exit codes: `0` ok, `1` script failed (or unreadable script, oversized request),
 No import needed; each run gets a fresh namespace and only `print` output returns.
 - Objects: `iface`, `project`, `canvas`, `active_layer`, `processing`, `qgis`.
 - Lookup: `layer(name_or_id)` (ambiguous names raise; pass the id), `plugin(name)`, `alg_info(alg_id)`.
-- Inspect: `summary(max_fields=8, compact=False, layer=None)`; `summary(compact=True)` for big projects, `summary(layer="x")` for one layer's detail.
+- Inspect: `summary(max_fields=8, compact=False, layer=None)`; `summary(compact=True)` for big projects, `summary(layer="x")` for one layer's detail. It also lists layout names and warns about layers a layout or legend refers to that are no longer in the project.
+- Layouts: `layout_info(name=None)` shows map layer sets, `keepLayerSet`, legend auto-update and missing layer ids; `reload_layers(names=None)` reloads layer data and returns the count.
 - Preview: `preview_canvas(width=None, height=None, max_width=None)`, `preview_layout(name=None, page=0, dpi=150, max_width=None)`; both return a PNG path.
 - Background: `run_async(alg_id, params, description=None)` returns a task id; `task_status(tid, consume=False)` returns `{id, state, text}`.
-- Project: `save_project_safe(path=None)`, `restore_snapshot(path=None)` (returns `(ok, message)`).
+- Project: `save_project_safe(path=None)` (prints "Saved <path>: N layers, M layouts" plus warnings), `restore_snapshot(path=None)` (returns `(ok, message)`).
 - Style and layout: `style_categorized(layer, field, palette=None)`, `style_graduated(layer, field, classes=5, mode="quantile", ramp="Spectral")`, `export_layout(name, path, dpi=150)`.
 - CRS: `utm_epsg(lon, lat)` returns an EPSG int.
 - Memory: `remember(fact)`, `forget(text)`, `skill(name)`, `save_skill(name, description, body)`.
@@ -90,6 +92,9 @@ No import needed; each run gets a fresh namespace and only `print` output return
 ## Rules
 - Print counts and a few rows, never whole attribute tables.
 - Ask the user before removing layers, overwriting data files, or saving the project.
+- Other programs may read a saved `.qgz`; write to the project only through this plugin, not while QGIS has it open.
+- After the plugin files are updated, QGIS keeps running the old code: ask the user to restart QGIS.
+- Pass long code as a file (`script.py` argument) rather than a here-string; write the file with the editor tool.
 - Save the project with `save_project_safe()`; never `iface.actionSaveProject()` (opens a modal dialog and hangs the run).
 - Do not use modal dialogs, blocking event loops, or `sys.exit()`.
 - Metric ops (buffer, distance, area): check `lyr.crs().isGeographic()` first; reproject with `prepare_metric_layer`.
@@ -108,6 +113,7 @@ No import needed; each run gets a fresh namespace and only `print` output return
 ## References
 - [styling.md](references/styling.md): categorized, graduated, and symbol edits.
 - [layout_export.md](references/layout_export.md): layout preview and export.
+- [standalone.md](references/standalone.md): run the helpers without a QGIS window.
 - [processing.md](references/processing.md): Processing, async jobs, metric CRS.
 - [project_save.md](references/project_save.md): save, snapshot, restore, persistence.
 - [pyqgis_pitfalls.md](references/pyqgis_pitfalls.md): C++ ownership, symbology refresh, Qt imports.

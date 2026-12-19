@@ -261,6 +261,92 @@ class RemoteServerTest(unittest.TestCase):
                 self.assertIn("--preview-extent", err_bad)
         self.runtime.execute.assert_not_called()
 
+    def test_preview_extent_negative_values_and_implicit_preview(self):
+        self.assertTrue(self.server.start())
+        # Space form with negative first value and no explicit --preview
+        code, _, err = self.run_client("", "--preview-extent", "-12.5,35.0,-12.0,35.5")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "preview_canvas(max_width=500, extent=[-12.5, 35.0, -12.0, 35.5])",
+            self.runtime.execute.call_args[0][0],
+        )
+
+        # Equals form with negative first value and no explicit --preview
+        code_eq, _, err_eq = self.run_client("", "--preview-extent=-12.5,35.0,-12.0,35.5")
+        self.assertEqual(code_eq, 0, err_eq)
+        self.assertIn(
+            "preview_canvas(max_width=500, extent=[-12.5, 35.0, -12.0, 35.5])",
+            self.runtime.execute.call_args[0][0],
+        )
+
+        # --preview-layer implies --preview
+        code_l, _, err_l = self.run_client("", "--preview-layer", "roads")
+        self.assertEqual(code_l, 0, err_l)
+        self.assertIn("preview_canvas(max_width=500, layer='roads')", self.runtime.execute.call_args[0][0])
+
+    def test_preview_layout_flag_and_errors(self):
+        import struct
+
+        ihdr = struct.pack(">IIBBBBB", 200, 140, 8, 2, 0, 0, 0)
+        tiny_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00\x00\x00\x00"
+        with tempfile.TemporaryDirectory() as tmp:
+            layout_png = Path(tmp) / "layout_Map_1.png"
+            layout_png.write_bytes(tiny_png)
+            self.runtime.execute.return_value = (True, str(layout_png))
+            self.assertTrue(self.server.start())
+
+            # --preview-layout implies --preview and annotates WxH
+            code, out, err = self.run_client("", "--preview-layout", "Map 1")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out.strip(), f"{layout_png} (200x140)")
+            self.assertIn("preview_layout(name='Map 1', max_width=500)", self.runtime.execute.call_args[0][0])
+
+            # Mutually exclusive with --preview-extent and --preview-layer
+            for other_flag, other_val in (("--preview-extent", "0,0,1,1"), ("--preview-layer", "roads")):
+                code_m, _, err_m = self.run_client("", "--preview-layout", "Map 1", other_flag, other_val)
+                self.assertEqual(code_m, 2)
+                self.assertIn("not allowed with argument", err_m)
+
+            # Unknown layout -> clear error, exit 1
+            self.runtime.execute.return_value = (False, "ValueError: Layout 'Missing' not found. Available: ['Map 1']")
+            code_u, out_u, _ = self.run_client("", "--preview-layout", "Missing")
+            self.assertEqual(code_u, 1)
+            self.assertIn("Layout 'Missing' not found", out_u)
+
+    def test_preview_layout_predictable_filename_and_cleanup(self):
+        from qgis.core import QgsPrintLayout, QgsProcessingUtils, QgsProject
+        from qgis_code.core.preview import preview_layout
+        from qgis_code.core.snapshot import cleanup_temp_files
+
+        project = QgsProject.instance()
+        project.clear()
+        layout = QgsPrintLayout(project)
+        layout.initializeDefaults()
+        layout.setName("My / Layout!")
+        project.layoutManager().addLayout(layout)
+        self.addCleanup(project.clear)
+
+        temp_files = []
+        expected = Path(QgsProcessingUtils.tempFolder()) / "layout_My_Layout.png"
+        if expected.exists():
+            expected.unlink()
+        self.addCleanup(lambda: expected.exists() and expected.unlink())
+
+        path1 = preview_layout(project, temp_files, name="My / Layout!", dpi=72)
+        self.assertEqual(Path(path1), expected)
+        self.assertTrue(expected.is_file())
+        path2 = preview_layout(project, temp_files, name="My / Layout!", dpi=72)
+        self.assertEqual(path1, path2)
+        self.assertEqual(len(temp_files), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "layout_old.png"
+            stale.write_bytes(b"png")
+            old_t = time.time() - 7200
+            os.utime(stale, (old_t, old_t))
+            self.assertEqual(cleanup_temp_files(max_age_sec=3600, temp_dir=tmp), 1)
+            self.assertFalse(stale.exists())
+
     def test_auto_restore_and_wait_and_on_state(self):
         import json
 

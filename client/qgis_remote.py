@@ -197,7 +197,22 @@ def select_pipe(args, environ, instances, live_pipes):
     return PIPE_PREFIX, EXIT_OK, ""
 
 
-def parse_args():
+def _preprocess_argv(argv):
+    """Join ``--preview-extent -12.5,...`` into ``--preview-extent=...`` so argparse accepts negative values."""
+    out = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--preview-extent" and i + 1 < len(argv) and argv[i + 1].startswith("-") and not argv[i + 1].startswith("--"):
+            out.append(f"--preview-extent={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Run PyQGIS code in the open QGIS window.",
         epilog="Exit codes: 0 success, 1 script failed, 2 unreachable, 3 timeout, 4 ambiguous (multiple windows).",
@@ -218,6 +233,11 @@ def parse_args():
         metavar="NAME",
         help="render --preview zoomed to layer NAME or ID without changing the canvas",
     )
+    preview_target.add_argument(
+        "--preview-layout",
+        metavar="NAME",
+        help="render print layout NAME and print its path",
+    )
     parser.add_argument("--wait", metavar="TID", help="poll background task TID until it finishes")
     parser.add_argument("--wait-interval", type=float, default=1.0, help="polling interval in seconds for --wait")
     parser.add_argument("--json", action="store_true", help="print the raw reply JSON")
@@ -235,7 +255,8 @@ def parse_args():
     )
     parser.add_argument("--force", action="store_true", help="overwrite existing files when using --install-skill")
     parser.add_argument("--pipe", default=None, help=argparse.SUPPRESS)
-    return parser.parse_args()
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    return parser.parse_args(_preprocess_argv(raw_argv))
 
 
 def read_code(script, preview):
@@ -281,6 +302,7 @@ def send(
     preview_width=500,
     preview_extent=None,
     preview_layer=None,
+    preview_layout=None,
     timeout=DEFAULT_TIMEOUT_SEC,
 ):
     """Send the code to QGIS and return its reply. Raise OSError/TimeoutError/ValueError on failure."""
@@ -289,6 +311,8 @@ def send(
         payload_dict["preview_extent"] = [float(v) for v in preview_extent]
     if preview_layer is not None:
         payload_dict["preview_layer"] = str(preview_layer)
+    if preview_layout is not None:
+        payload_dict["preview_layout"] = str(preview_layout)
     payload = (json.dumps(payload_dict) + "\n").encode("utf-8")
     if len(payload) > MAX_REQUEST_BYTES:
         raise ValueError("Request is too large.")
@@ -450,6 +474,8 @@ def _auto_restore(pipe_name, snapshot, timeout, to_stderr=False):
 
 def main():
     args = parse_args()
+    if args.preview_extent is not None or args.preview_layer is not None or args.preview_layout is not None:
+        args.preview = True
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if hasattr(sys.stderr, "reconfigure"):
@@ -515,6 +541,7 @@ def main():
             preview_width=args.preview_width,
             preview_extent=preview_extent,
             preview_layer=args.preview_layer,
+            preview_layout=args.preview_layout,
             timeout=args.timeout,
         )
     except ValueError as exc:

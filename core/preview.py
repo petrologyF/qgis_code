@@ -1,5 +1,6 @@
 """Canvas and print-layout preview/export helpers."""
 import os
+import re
 import tempfile
 
 from qgis.core import (
@@ -116,11 +117,16 @@ def _resolve_layout(project, name):
     return layout
 
 
+def _sanitize_layout_name(name):
+    safe = re.sub(r"[^\w.-]+", "_", str(name)).strip("._")
+    return safe or "layout"
+
+
 def preview_layout(project, temp_files, name=None, page=0, dpi=DEFAULT_LAYOUT_DPI, max_width=None):
-    """Export a print layout page to a temporary PNG and return its path."""
+    """Export a print layout page to a predictable PNG in the Processing temp folder and return its path."""
     layout = _resolve_layout(project, name)
-    fd, path = tempfile.mkstemp(prefix="qgis_code_layout_", suffix=".png", dir=QgsProcessingUtils.tempFolder())
-    os.close(fd)
+    safe_name = _sanitize_layout_name(layout.name())
+    path = os.path.join(QgsProcessingUtils.tempFolder(), f"layout_{safe_name}.png")
     try:
         exporter = QgsLayoutExporter(layout)
         img = exporter.renderPageToImage(page, dpi=dpi)
@@ -134,7 +140,8 @@ def preview_layout(project, temp_files, name=None, page=0, dpi=DEFAULT_LAYOUT_DP
         except OSError:
             pass  # best-effort cleanup of failed layout render
         raise
-    temp_files.append(path)
+    if path not in temp_files:
+        temp_files.append(path)
     return path
 
 

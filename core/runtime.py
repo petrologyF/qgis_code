@@ -44,6 +44,12 @@ from .layerinfo import (
     format_layer_summary,
     snapshot_layers as _snapshot_layers,
 )
+from .layouts import (
+    format_layout_info as _format_layout_info,
+    format_missing_layout_warnings as _format_missing_layout_warnings,
+    layout_info as _layout_info,
+    list_layouts as _list_layouts,
+)
 from .logging_util import log_warning
 from .persistence import (
     _gpkg_layer_names,  # noqa: F401 - re-exported for callers and tests
@@ -155,6 +161,39 @@ class QgisRuntime:
         print(f"project={project.fileName() or '(unsaved)'} crs={project.crs().authid()}{unsaved}")
         for node in project.layerTreeRoot().findLayers():
             print("- " + _describe_layer(node, max_fields, compact=compact))
+        layout_names = _list_layouts(project)
+        if layout_names:
+            print("Layouts: " + ", ".join(layout_names))
+            for warning in _format_missing_layout_warnings(project):
+                print(warning)
+
+    def layout_info(self, name=None):
+        """Print and return metadata for one print layout or all layouts."""
+        project = QgsProject.instance()
+        if name is None:
+            names = _list_layouts(project)
+            if not names:
+                print("(No print layouts)")
+                return []
+            infos = [_layout_info(project, n) for n in names]
+            print("\n".join(_format_layout_info(info) for info in infos))
+            return infos
+        info = _layout_info(project, name)
+        print(_format_layout_info(info))
+        return info
+
+    def reload_layers(self, names=None):
+        """Reload data providers and repaint the given layers (or all project layers)."""
+        project = QgsProject.instance()
+        if names is None:
+            layers = list(project.mapLayers().values())
+        else:
+            targets = [names] if isinstance(names, str) else list(names)
+            layers = [self.resolve_layer(n) for n in targets]
+        for lyr in layers:
+            lyr.reload()
+            lyr.triggerRepaint()
+        return len(layers)
 
     def preview_layout(self, name=None, page=0, dpi=DEFAULT_LAYOUT_DPI, max_width=None):
         """Export a print layout page to a temporary PNG and return its path."""
@@ -300,7 +339,14 @@ class QgisRuntime:
 
     def save_project_safe(self, path=None):
         """Save the current project without opening a modal Save dialog."""
-        return _save_project_safe(QgsProject.instance(), path=path)
+        project = QgsProject.instance()
+        target = _save_project_safe(project, path=path)
+        n_layers = len(project.mapLayers())
+        m_layouts = len(_list_layouts(project))
+        print(f"Saved {target}: {n_layers} layers, {m_layouts} layouts")
+        for warning in _format_missing_layout_warnings(project):
+            print(warning)
+        return target
 
     def _refresh_layer_symbology(self, layer):
         layer.triggerRepaint()
@@ -413,6 +459,8 @@ class QgisRuntime:
             "run_async": self.run_async,
             "task_status": self.task_status,
             "summary": self.summary,
+            "layout_info": self.layout_info,
+            "reload_layers": self.reload_layers,
             "preview_canvas": self.preview_canvas,
             "preview_layout": self.preview_layout,
             "restore_snapshot": self.restore_snapshot,

@@ -23,7 +23,7 @@ from .safety import classify_mutation_risk, classify_security_risk
 
 
 def _parse_request(request):
-    """Extract (code, preview, preview_width, preview_extent, preview_layer) from one request line."""
+    """Extract (code, preview, preview_width, preview_extent, preview_layer, preview_layout) from one request line."""
     payload = json.loads(request.decode("utf-8"))
     code = payload["code"]
     if not isinstance(code, str):
@@ -53,9 +53,15 @@ def _parse_request(request):
         if not isinstance(raw_layer, str) or not raw_layer:
             raise ValueError("preview_layer must be a non-empty string")
         preview_layer = raw_layer
-    if preview_extent is not None and preview_layer is not None:
-        raise ValueError("preview_extent and preview_layer are mutually exclusive")
-    return code, preview, preview_width, preview_extent, preview_layer
+    raw_layout = payload.get("preview_layout", None)
+    preview_layout = None
+    if raw_layout is not None:
+        if not isinstance(raw_layout, str) or not raw_layout:
+            raise ValueError("preview_layout must be a non-empty string")
+        preview_layout = raw_layout
+    if sum(x is not None for x in (preview_extent, preview_layer, preview_layout)) > 1:
+        raise ValueError("preview_extent, preview_layer, and preview_layout are mutually exclusive")
+    return code, preview, preview_width, preview_extent, preview_layer, preview_layout
 
 
 class RemoteServer:
@@ -130,7 +136,7 @@ class RemoteServer:
         request = bytes(buf)
         buf.clear()
         try:
-            code, preview, preview_width, preview_extent, preview_layer = _parse_request(request)
+            code, preview, preview_width, preview_extent, preview_layer, preview_layout = _parse_request(request)
         except (ValueError, KeyError, TypeError) as exc:
             self._rejected.add(sock)
             self._reply(sock, False, f"Bad request: {exc}", abort=True)
@@ -142,6 +148,7 @@ class RemoteServer:
             preview_width=preview_width,
             preview_extent=preview_extent,
             preview_layer=preview_layer,
+            preview_layout=preview_layout,
         )
 
     def _is_safe_mode(self):
@@ -172,6 +179,7 @@ class RemoteServer:
         preview_width=_DEFAULT_PREVIEW_WIDTH,
         preview_extent=None,
         preview_layer=None,
+        preview_layout=None,
     ):
         # Executed code may spin the event loop; do not start a second script inside the first.
         if self._busy:
@@ -198,14 +206,19 @@ class RemoteServer:
             else:
                 ok, output = True, ""
             if preview and ok:
-                preview_args = [f"max_width={int(preview_width)}"]
-                if preview_extent is not None:
-                    preview_args.append(f"extent={preview_extent!r}")
-                if preview_layer is not None:
-                    preview_args.append(f"layer={preview_layer!r}")
-                p_ok, p_out = self.runtime.execute(
-                    f"canvas.waitWhileRendering()\nprint(preview_canvas({', '.join(preview_args)}))\n"
-                )
+                if preview_layout is not None:
+                    p_ok, p_out = self.runtime.execute(
+                        f"print(preview_layout(name={preview_layout!r}, max_width={int(preview_width)}))\n"
+                    )
+                else:
+                    preview_args = [f"max_width={int(preview_width)}"]
+                    if preview_extent is not None:
+                        preview_args.append(f"extent={preview_extent!r}")
+                    if preview_layer is not None:
+                        preview_args.append(f"layer={preview_layer!r}")
+                    p_ok, p_out = self.runtime.execute(
+                        f"canvas.waitWhileRendering()\nprint(preview_canvas({', '.join(preview_args)}))\n"
+                    )
                 ok = ok and p_ok
                 output = (output + "\n" + p_out).strip() if output else p_out
             if warning:

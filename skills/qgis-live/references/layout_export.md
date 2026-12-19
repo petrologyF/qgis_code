@@ -27,3 +27,8 @@ for item in lt.items():
     if isinstance(item, (QgsLayoutItemLegend, QgsLayoutItemScaleBar)):
         item.setLinkedMap(map_item)
 ```
+
+## Pinned layers and legends
+- A map item with `keepLayerSet()` on stays pinned to the layer ids it had. After removing and re-adding a layer (new id), the map shows nothing for it. Run `layout_info()` to see missing ids, then `item.setLayers([...])` with the current layers.
+- To control a legend: `legend.setAutoUpdateModel(False)`, then `legend.model().rootGroup().removeAllChildren()` and add the layers you want with `addLayer(layer)`; call `legend.refresh()`.
+- Check the result with `preview_layout(name)` or `--preview-layout NAME` before exporting.

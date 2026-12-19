@@ -20,7 +20,7 @@ TASK_MAX_FINISHED = 100
 MAX_MEMORY_CHARS = 8_000
 MAX_SKILL_CHARS = 20_000
 
-TEMP_PREFIXES = ("qgis_code_preview_", "qgis_code_layout_", "qgis_code_snap_")
+TEMP_PREFIXES = ("qgis_code_preview_", "qgis_code_layout_", "qgis_code_snap_", "layout_")
 TEMP_MAX_AGE_SEC = 86400
 
 COUNTABLE_PROVIDERS = frozenset({"ogr", "memory", "delimitedtext", "spatialite", "virtual"})
