@@ -167,7 +167,10 @@ def build_live_entries(instances, live_pipes):
 def _matches_project(inst, text):
     inst_path = inst.get("project_path") or ""
     if inst_path and text:
-        if os.path.normcase(os.path.normpath(inst_path)) == os.path.normcase(os.path.normpath(text)):
+        def norm(value):
+            return os.path.normcase(os.path.normpath(value.replace("\\", "/")))
+
+        if norm(inst_path) == norm(text):
             return True
     needle = text.lower()
     title = (inst.get("project_title") or "").lower()
