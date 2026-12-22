@@ -5,9 +5,23 @@ import time
 
 from .constants import DEFAULT_TIMEOUT_SEC
 
+EXEC_FILENAME = "<qgis_code>"
+
 
 class ExecutionTimeout(BaseException):
     """Raised inside generated code when it exceeds the time limit."""
+
+
+def _is_executed_code(frame):
+    """Return True for the executed script and for code it compiles itself (nested ``exec``)."""
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name == EXEC_FILENAME:
+            return True
+        if not name.startswith("<") or name.startswith("<frozen "):
+            return False
+        frame = frame.f_back
+    return False
 
 
 class Deadline:
@@ -46,12 +60,11 @@ class Deadline:
             except Exception:  # noqa: BLE001 - a failing callback must not hide the timeout
                 pass
 
-    # Per-line tracing is limited to generated-code frames (co_filename starting with "<")
-    # so the deadline never fires inside unrelated QGIS, Qt, or plugin handlers.
-    # Library, Qt, and plugin .py frames are skipped on call to keep overhead negligible.
+    # Per-line tracing is limited to executed-code frames so the deadline never raises inside
+    # unrelated frames. An exception raised in import machinery that runs under a Qt slot
+    # ("<frozen importlib._bootstrap>") would leave a modal error dialog on screen.
     def _trace(self, frame, event, arg):
-        # Skip library/Qt/plugin .py files so tracing stays fast and never hits unrelated UI handlers.
-        if event == "call" and not frame.f_code.co_filename.startswith("<"):
+        if event == "call" and not _is_executed_code(frame):
             return None
         if time.monotonic() > self._end:
             self.expired = True

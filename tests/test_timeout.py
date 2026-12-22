@@ -42,7 +42,7 @@ class TestDeadline(unittest.TestCase):
         start = time.monotonic()
         with self.assertRaises(ExecutionTimeout):
             with Deadline(0.3):
-                exec(compile("while True:\n    pass","<gen>", "exec"), {})
+                exec(compile("while True:\n    pass","<qgis_code>", "exec"), {})
         self.assertLess(time.monotonic() - start, 3)
 
     def test_fast_code_and_disabled(self):
@@ -77,7 +77,7 @@ class TestDeadline(unittest.TestCase):
         with self.assertRaises(ExecutionTimeout):
             with Deadline(0.15):
                 try:
-                    exec(compile("while True:\n    pass\n", "<gen>", "exec"), {})
+                    exec(compile("while True:\n    pass\n", "<qgis_code>", "exec"), {})
                 except Exception:
                     self.fail("ExecutionTimeout must not be caught by except Exception")
                 finally:
@@ -101,6 +101,20 @@ class TestDeadline(unittest.TestCase):
             tp.run("a", {}, "ctx", None)
             self.assertIsInstance(proc.args[1], FakeFeedback)
             self.assertEqual(tp.runAndLoadResults("b", {}), {"alg": "b"})
+
+    def test_nested_exec_in_executed_code_is_interrupted(self):
+        code = "exec('while True:\\n    pass')"
+        with self.assertRaises(ExecutionTimeout):
+            with Deadline(0.3):
+                exec(compile(code, "<qgis_code>", "exec"), {})
+
+    def test_frozen_and_foreign_generated_frames_are_not_interrupted(self):
+        busy = "import time\nend = time.monotonic() + 0.4\nwhile time.monotonic() < end:\n    pass\n"
+        for filename in ("<frozen importlib._bootstrap>", "<string>"):
+            with self.subTest(filename=filename):
+                with Deadline(0.1) as dl:
+                    exec(compile(busy, filename, "exec"), {})
+                self.assertTrue(dl.expired)
 
 
 if __name__ == "__main__":

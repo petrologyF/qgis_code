@@ -73,7 +73,7 @@ from .snapshot import (
     take_snapshot as _take_snapshot,
 )
 from .tasks import TaskTracker
-from .timeout import DEFAULT_TIMEOUT_SEC, Deadline, ExecutionTimeout, TimedProcessing
+from .timeout import DEFAULT_TIMEOUT_SEC, EXEC_FILENAME, Deadline, ExecutionTimeout, TimedProcessing
 
 
 def _cap_output(text):
@@ -448,7 +448,7 @@ class QgisRuntime:
         namespace = self._build_namespace(project, deadline)
         try:
             with redirect_stdout(buf), deadline:
-                exec(compile(code, "<qgis_code>", "exec"), namespace)  # nosec B102
+                exec(compile(code, EXEC_FILENAME, "exec"), namespace)  # nosec B102
             changes = self._save_and_describe_changes(project, before, mutating=mutating)
             output = buf.getvalue().strip() or "(Executed with no stdout)"
             if changes:
