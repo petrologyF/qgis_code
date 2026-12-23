@@ -109,6 +109,14 @@ Processing algorithms: `qgis_code:project_state`, `validate_layer`, `prepare_met
 | Code is refused | **Safe mode** is on (menu); ask the user to turn it off |
 | A run stops after 120 s | Use `run_async`, or change **Execution timeout…** |
 
+## Plugins that work with it
+
+[GeolRouteMapper](https://github.com/petrologyF/geol_route_mapper) builds survey basemaps and geological boundaries from a DEM, and has a scripting API an agent can drive through QGIS_code.
+
+1. Install both plugins and turn on **Allow external control**.
+2. Check the connection with `qgis-remote --list`.
+3. Copy the GeolRouteMapper skill (`skills/geol-route-mapper/` in its repository) into your agent's skills folder.
+
 ## Safety
 
 - The pipe is restricted to the current user; no network port is opened.

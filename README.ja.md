@@ -109,6 +109,14 @@ Processing アルゴリズム: `qgis_code:project_state`、`validate_layer`、`p
 | コードが拒否される | **Safe mode** がオン（メニュー）。ユーザーにオフにしてもらう |
 | 120 秒で止まる | `run_async` を使うか、**Execution timeout…** を変更 |
 
+## 連携できるプラグイン
+
+[GeolRouteMapper](https://github.com/petrologyF/geol_route_mapper) は、DEM から調査用ベースマップと地質境界を作ります。スクリプト用 API があり、QGIS_code 経由でエージェントから操作できます。
+
+1. 2つのプラグインを入れ、**Allow external control** を ON にします。
+2. `qgis-remote --list` で接続を確認します。
+3. GeolRouteMapper のスキル（リポジトリの `skills/geol-route-mapper/`）を、エージェントのスキルフォルダへ置きます。
+
 ## 安全性
 
 - パイプは現在のユーザーだけに限定され、ネットワークポートは開きません。
